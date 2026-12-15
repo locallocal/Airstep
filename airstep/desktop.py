@@ -1,0 +1,116 @@
+"""The only module that touches native input. Imported drivers are opt-in."""
+import importlib.util
+import os
+import platform
+import threading
+import time
+
+from .planning import parse
+
+
+def backend(system, env):
+    if system == "Linux":
+        if env.get("WAYLAND_DISPLAY") or env.get("XDG_SESSION_TYPE", "").lower() != "x11":
+            return None
+        return "xorg" if env.get("DISPLAY") else None
+    return {"Windows": "win32", "Darwin": "darwin"}.get(system)
+
+
+def capabilities():
+    system = platform.system()
+    return {"system": system, "backend": backend(system, os.environ),
+            "pynput": importlib.util.find_spec("pynput") is not None}
+
+
+class Guard:
+    """Prove both listeners work before dispatch. Never save typed characters."""
+    def __init__(self, cancel, key):
+        self.cancel = cancel
+        self.key = key
+        self.moved = False
+        self.down = False
+        self.ready = threading.Event()
+
+    def press(self, key, injected=False):
+        if key == self.key.esc or self.ready.is_set():
+            self.cancel.set()
+        elif key == self.key.f8 and not injected and self.moved:
+            self.down = True
+        elif self.down:
+            self.cancel.set()
+
+    def release(self, key, injected=False):
+        if self.down and key == self.key.f8 and not injected:
+            self.ready.set()
+        elif self.down:
+            self.cancel.set()
+
+    def move(self, x, y, injected=False):
+        if not injected:
+            self.moved = True
+        self.activity()
+
+    def activity(self, *_):
+        if self.down:
+            self.cancel.set()
+
+
+def emit(action, mouse, keyboard, cancel, healthy):
+    """Single atomic gesture, no arbitrary strings, modifiers or absolute coordinates."""
+    if parse(action.describe()) != action or not action.drivable:
+        raise ValueError("该动作只允许预演。")
+    if action.verb == "scroll":
+        controller = mouse.Controller()
+        if cancel.is_set() or not healthy():
+            raise ValueError("已取消操作。")
+        controller.scroll(0, int(action.arg))
+        return
+    if action.verb == "click":
+        controller, button = mouse.Controller(), mouse.Button.left
+    else:
+        controller, button = keyboard.Controller(), getattr(keyboard.Key, action.arg)
+    if cancel.is_set() or not healthy():
+        raise ValueError("已取消操作。")
+    try:
+        controller.press(button)
+    finally:
+        controller.release(button)
+
+
+def drive(action, cancel):
+    info = capabilities()
+    if not info["backend"] or not info["pynput"]:
+        raise ValueError("当前环境无法开启键鼠接管。")
+    from pynput import keyboard, mouse
+
+    if not all(cls.__module__.endswith("._" + info["backend"])
+               for cls in (keyboard.Listener, mouse.Listener, keyboard.Controller, mouse.Controller)):
+        raise ValueError("键鼠后端与当前系统不匹配。")
+    guard = Guard(cancel, keyboard.Key)
+    listeners = [
+        mouse.Listener(on_move=guard.move, on_click=guard.activity,
+                       on_scroll=guard.activity),
+        keyboard.Listener(on_press=guard.press, on_release=guard.release),
+    ]
+
+    def healthy():
+        return all(item.is_alive() and item.running and getattr(item, "IS_TRUSTED", True)
+                   for item in listeners)
+
+    try:
+        for listener in listeners:
+            listener.start()
+        deadline = time.monotonic() + 15
+        while not guard.ready.wait(0.04):
+            if cancel.is_set():
+                raise ValueError("已取消操作。")
+            if time.monotonic() > deadline:
+                raise ValueError("等待确认超时，没有执行。")
+            if not all(item.is_alive() for item in listeners):
+                raise ValueError("无法监听用户接管，已拒绝执行。")
+        if cancel.wait(0.8) or not healthy():
+            raise ValueError("检测到用户接管或监听失效，已取消。")
+        emit(action, mouse, keyboard, cancel, healthy)
+    finally:
+        for listener in listeners:
+            listener.stop()
