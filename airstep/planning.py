@@ -75,7 +75,9 @@ def gate(lines, frame):
     for action in actions:
         if action.verb == "click" and action.arg:
             x, y = map(int, action.arg.split())
-            if not frame or x >= frame["width"] or y >= frame["height"]:
+            if not frame:
+                raise ValueError("尚未共享画面，请先选择共享窗口再预演坐标点击。")
+            if x >= frame["width"] or y >= frame["height"]:
                 raise ValueError("坐标超出当前画面，已拒绝整个计划。")
     return actions
 

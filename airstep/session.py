@@ -4,6 +4,8 @@ import secrets
 import threading
 import time
 
+from .automation import Approval, Run, eligible, frame_key
+from .desktop import armed
 from .planning import STOP, normalize, plan
 
 
@@ -21,12 +23,22 @@ def read_frame(frame):
     data = base64.b64decode(url[len(prefix):], validate=True)
     if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
         raise ValueError("画面损坏。")
-    return {"url": url, "width": frame["width"], "height": frame["height"],
+    source = frame.get("source", "")
+    thumb = frame.get("thumbnail", "")
+    if not isinstance(source, str) or len(source) > 128 or not isinstance(thumb, str):
+        raise ValueError("画面来源无效。")
+    thumbnail = base64.b64decode(thumb, validate=True)
+    if thumbnail and len(thumbnail) != 64 * 36:
+        raise ValueError("缩略图无效。")
+    return {"source": source, "thumbnail": thumbnail, "url": url, "width": frame["width"], "height": frame["height"],
             "digest": hashlib.sha256(data).hexdigest(), "received": time.time()}
 
 
 class Session:
-    def __init__(self, model=None, executor=None):
+    def __init__(self, model=None, executor=None, auto=False, arm=armed):
+        self.auto = auto
+        self.arm = arm
+        self.run = None
         self.model = model
         self.executor = executor
         self.lock = threading.Lock()
@@ -68,12 +80,17 @@ class Session:
             if frame:
                 result["changed"] = frame["digest"] != self.digest
                 self.digest = frame["digest"]
-            if (self.executor and source == "direct" and len(actions) == 1
-                    and actions[0].drivable):
+            automatic = bool(self.auto and self.model and source == "model" and actions
+                             and eligible(actions, reply, frame))
+            direct = source == "direct" and len(actions) == 1 and actions[0].drivable
+            if self.executor and (direct or automatic):
                 token = secrets.token_urlsafe(24)
-                self.pending = (token, time.monotonic() + 30, actions[0])
+                visual = bool(frame and frame["source"])
+                self.pending = Approval(token, time.monotonic() + 30, tuple(actions), text,
+                                        frame_key(frame) if visual else {}, automatic)
+                result.update(visual=visual, automatic=automatic)
                 result["ticket"] = token
-                reply = "等待确认，尚未执行。"
+                reply = "等待确认，尚未执行。" + reply
             elif actions:
                 reply = "仅预演，未执行。" + (reply or f"共 {len(actions)} 步。")
             if actions:
@@ -84,21 +101,35 @@ class Session:
                 self.history = self.history[-8:]
             return dict(result, reply=reply)
 
+    def progress(self, ticket, request=None, frame=None):
+        with self.lock:
+            run = self.run
+        if not run:
+            return {}
+        return run.poll(ticket, request, read_frame(frame))
+
     def confirm(self, ticket):
         with self.lock:
             saved, self.pending = self.pending, None
-            if (not self.executor or not saved or ticket != saved[0]
-                    or time.monotonic() >= saved[1] or self.active):
+            if (not self.executor or not saved or ticket != saved.ticket
+                    or time.monotonic() >= saved.expires or self.active):
                 raise ValueError("操作未授权或确认已过期。")
             self.active = threading.Event()
             cancel = self.active
+            self.run = run = Run(saved, cancel) if saved.baseline else None
         try:
-            self.executor(saved[2], cancel)
+            if run:
+                with self.arm(cancel, pin=True) as send:
+                    return run.execute(send, self.model)
+            self.executor(saved.actions[0], cancel)
             return {"reply": "已发出输入事件，请核实窗口中的结果。"}
-        except ValueError:
+        except ValueError as exc:
+            if run:
+                raise ValueError(f"已停止，发出 {run.sent} 步，验证通过 {len(run.results)} 步。{exc}") from None
             raise
         except Exception:
             raise ValueError("键鼠服务异常，请检查运行环境和权限。") from None
         finally:
             with self.lock:
                 self.active = None
+                self.run = None

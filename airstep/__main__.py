@@ -21,6 +21,8 @@ def main():
     parser.add_argument("--port", type=port, default=0)
     parser.add_argument("--open", action="store_true", help="打开浏览器")
     parser.add_argument("--drive", action="store_true", help="允许逐次确认真实输入")
+    parser.add_argument("--auto", action="store_true", help="确认后允许执行模型的导航计划并逐步验证")
+    parser.add_argument("--tray", action="store_true", help="启用原生托盘")
     parser.add_argument("--model-port", type=port)
     parser.add_argument("--model")
     parser.add_argument("--stt-port", type=port)
@@ -45,13 +47,19 @@ def main():
         parser.error("请同时指定 --model-port 和 --model")
     model = LocalModel(args.model_port, args.model) if args.model else None
     stt = (args.stt_port, args.stt_model) if args.stt_port else None
-    with Server(args.port, model, stt, args.drive) as app:
+    if args.auto and not (args.drive and model):
+        parser.error("--auto 需要 --drive、--model-port 和 --model")
+    with Server(args.port, model, stt, args.drive, args.auto, args.tray) as app:
         url = f"http://{app.host}/#{app.secret}"
         print("请勿分享此临时链接。按 Ctrl+C 退出。", url, flush=True)
         if args.open:
             webbrowser.open(url)
         try:
-            app.serve_forever()
+            if args.tray:
+                from .tray import serve
+                serve(app, url)
+            else:
+                app.serve_forever()
         except KeyboardInterrupt:
             app.session.stop(clear=True)
 

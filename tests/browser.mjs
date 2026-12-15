@@ -14,8 +14,9 @@ const chrome = process.env.CHROME || ({
   win32:"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
   linux:"google-chrome"
 })[process.platform];
+const simulation = !!process.env.AIRSTEP_SIMULATION;
 const server = spawn(process.env.PYTHON || (process.platform === "win32" ? "python" : "python3"),
-  ["-m", "airstep"], {env:{...process.env, PYTHONIOENCODING:"utf-8"}});
+  ["-m", simulation ? "tests.simulated" : "airstep"], {env:{...process.env, PYTHONIOENCODING:"utf-8"}});
 const browser = spawn(chrome, ["--headless", "--no-first-run", "--disable-background-networking",
   "--disable-sync", "--mute-audio", "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"]);
 browser.stderr.resume();
@@ -101,13 +102,21 @@ try {
     navigator.mediaDevices.getDisplayMedia = async () => {
       const canvas = document.createElement("canvas");
       canvas.width = 640; canvas.height = 360;
-      window.fake = canvas.captureStream(5);
+      window.fake = canvas.captureStream(10);
+      setInterval(() => {
+        const status = document.querySelector("#state").textContent;
+        if (status.includes("获取结果")) {
+          canvas.getContext("2d").fillStyle = status.includes("第 1 步") ? "red" : "green";
+        }
+        canvas.getContext("2d").fillRect(0,0,640,360);
+      }, 80);
       canvas.getContext("2d").fillRect(0,0,640,360);
       return fake;
     };
   `});
   await call("Page.navigate", {url});
-  await until(() => run('document.querySelector("#mode")?.textContent === "仅预演"'), "init");
+  await until(() => run('document.querySelector("#mode")?.textContent === "' +
+    (simulation ? "计划确认" : "仅预演") + '"'), "init");
   for (const width of [1440,1024,768,390,320]) {
     await call("Emulation.setDeviceMetricsOverride", {width,height:900,deviceScaleFactor:1,mobile:false});
     await sleep(120);
@@ -133,6 +142,17 @@ try {
   await until(() => run('document.querySelector("#state").textContent.includes("锁定")'), "lock");
   await run('document.querySelector("#clear").click()');
   await until(() => run('!document.querySelector("#text").disabled'), "reset");
+  if (simulation) {
+    await run('document.querySelector("#share").click()');
+    await until(() => run('document.querySelector("video").readyState >= 2'), "stream");
+    await run('ask("浏览后续内容")');
+    assert.equal(await run('document.querySelector("#confirm").textContent'), "确认整份计划");
+    await run('document.querySelector("#confirm").click()');
+    await until(() => run('document.querySelector("#log").textContent.includes("确认了 2 步")'), "verification")
+      .catch(async e => {console.error(await run('document.body.innerText'), errors); throw e; });
+    assert.match(await run('document.querySelector("#log").textContent'), /第二屏/);
+    console.log("PASS: browser approval, 4 fresh frame requests and verified plan (simulated driver/model)");
+  }
   assert.deepEqual(errors, []);
   console.log("PASS: layout, final transcripts, TTS, frame capture, cancellation and reset (simulated media)");
   ws.close();

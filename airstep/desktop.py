@@ -4,7 +4,7 @@ import os
 import platform
 import threading
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 
 from .planning import parse
 
@@ -32,8 +32,41 @@ class Guard:
         self.down = False
         self.ready = threading.Event()
         self.modifiers = set()
+        self.echoes = []
+        self.echo_until = 0
+
+    def expect(self, action, xorg):
+        # XTest events may be indistinguishable from physical input. Bound
+        # the exception to the exact event sequence and a short time window.
+        self.xorg = xorg
+        self.echo_until = time.monotonic() + .2
+        if action.verb == "press":
+            key = getattr(self.key, action.arg)
+            self.echoes = [("down", key), ("up", key)]
+        elif action.verb == "click":
+            self.echoes = [("left", True), ("left", False)]
+        elif action.verb == "scroll":
+            n = int(action.arg)
+            self.echoes = [("wheel", 1 if n > 0 else -1)] * (abs(n) if xorg else 1)
+
+    def echo(self, event, injected):
+        if (self.echoes and self.echoes[0] == event and (injected or self.xorg)
+                and time.monotonic() < self.echo_until):
+            self.echoes.pop(0)
+            return True
+        return False
+
+    def click(self, x, y, button, pressed, injected=False):
+        if not self.echo((getattr(button, "name", ""), pressed), injected):
+            self.activity()
+
+    def scroll(self, x, y, dx, dy, injected=False):
+        if dx or not dy or not self.echo(("wheel", 1 if dy > 0 else -1), injected):
+            self.activity()
 
     def press(self, key, injected=False):
+        if self.echo(("down", key), injected):
+            return
         if key == self.key.esc or self.ready.is_set():
             self.cancel.set()
         elif self.down and key != self.key.f8:
@@ -44,6 +77,8 @@ class Guard:
             self.modifiers.add(key)
 
     def release(self, key, injected=False):
+        if self.echo(("up", key), injected):
+            return
         self.modifiers.discard(key)
         if self.down and key == self.key.f8 and not injected:
             self.ready.set()
@@ -82,7 +117,33 @@ def emit(action, mouse, keyboard, cancel, healthy):
         controller.release(button)
 
 
-def drive(action, cancel):
+def foreground(system):
+    """Read only the active window identifier, never window contents or titles."""
+    if system == "Windows":
+        import ctypes
+        current = ctypes.windll.user32.GetForegroundWindow
+        current.restype = ctypes.c_void_p
+        return current()
+    if system == "Darwin":
+        from AppKit import NSWorkspace
+        import Quartz as q
+        pid = NSWorkspace.sharedWorkspace().frontmostApplication().processIdentifier()
+        windows = q.CGWindowListCopyWindowInfo(q.kCGWindowListOptionOnScreenOnly, 0)
+        for item in windows or []:
+            if item.get(q.kCGWindowOwnerPID) == pid and item.get(q.kCGWindowLayer) == 0:
+                return pid, item[q.kCGWindowNumber]
+        return None
+    if system == "Linux":
+        from Xlib.display import Display
+        display = Display()
+        try:
+            return getattr(display.get_input_focus().focus, "id", None)
+        finally:
+            display.close()
+
+
+@contextmanager
+def armed(cancel, *, pin=False):
     info = capabilities()
     if not info["backend"] or not info["pynput"]:
         raise ValueError("当前环境无法开启键鼠接管。")
@@ -93,8 +154,8 @@ def drive(action, cancel):
         raise ValueError("键鼠后端与当前系统不匹配。")
     guard = Guard(cancel, keyboard.Key)
     listeners = [
-        mouse.Listener(on_move=guard.move, on_click=guard.activity,
-                       on_scroll=guard.activity),
+        mouse.Listener(on_move=guard.move, on_click=guard.click,
+                       on_scroll=guard.scroll),
         keyboard.Listener(on_press=guard.press, on_release=guard.release),
     ]
 
@@ -116,6 +177,24 @@ def drive(action, cancel):
                 raise ValueError("等待确认超时，没有执行。")
             if not all(item.is_alive() for item in listeners):
                 raise ValueError("无法监听用户接管，已拒绝执行。")
-        if cancel.wait(0.8) or not healthy():
+        target = foreground(info["system"]) if pin else None
+
+        def safe():
+            return (healthy() and (not pin or (target and foreground(info["system"]) == target))
+                    and not cancel.is_set())
+
+        if cancel.wait(0.8) or not safe():
             raise ValueError("检测到用户接管或监听失效，已取消。")
-        emit(action, mouse, keyboard, cancel, healthy)
+
+        def send(action):
+            if not safe():
+                raise ValueError("监听失效、用户接管或前台窗口改变。")
+            guard.expect(action, info["backend"] == "xorg")
+            emit(action, mouse, keyboard, cancel, safe)
+
+        yield send
+
+
+def drive(action, cancel):
+    with armed(cancel) as send:
+        send(action)

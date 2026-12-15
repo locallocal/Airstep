@@ -81,7 +81,18 @@ function frame() {
   canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
   canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
   canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-  return {width: canvas.width, height: canvas.height, url: canvas.toDataURL("image/jpeg", 0.74)};
+  const thumb = document.createElement("canvas");
+  thumb.width = 64;
+  thumb.height = 36;
+  const context = thumb.getContext("2d");
+  context.drawImage(canvas, 0, 0, 64, 36);
+  const pixels = context.getImageData(0, 0, 64, 36).data;
+  let gray = "";
+  for (let i = 0; i < pixels.length; i += 4) {
+    gray += String.fromCharCode((pixels[i] + 2*pixels[i+1] + pixels[i+2]) >> 2);
+  }
+  return {source: sharing.getVideoTracks()[0].id, thumbnail: btoa(gray),
+    width: canvas.width, height: canvas.height, url: canvas.toDataURL("image/jpeg", 0.74)};
 }
 
 function unshare() {
@@ -92,13 +103,13 @@ function unshare() {
   $("#share").textContent = "选择共享窗口";
 }
 $("#share").onclick = async () => {
-  if (sharing) return unshare();
+  if (sharing) return stop();
   const id = generation;
   try {
     const stream = await navigator.mediaDevices.getDisplayMedia({video: true, audio: false});
     if (id !== generation || sharing) return tracksOff(stream);
     sharing = video.srcObject = stream;
-    stream.getVideoTracks()[0].onended = () => { if (sharing === stream) unshare(); };
+    stream.getVideoTracks()[0].onended = () => { if (sharing === stream) stop(); };
     video.hidden = false;
     $("#placeholder").hidden = true;
     $("#share").textContent = "停止共享";
@@ -180,8 +191,10 @@ async function ask(text) {
     append(result.reply, "assistant", result.steps, result.source);
     state("changed" in result ? (result.changed ? "已获取新画面" : "画面与上轮相同") : "");
     if (result.ticket) {
-      pending = result.ticket;
-      $("#pending").textContent = "真实操作 · " + result.steps[0];
+      pending = result;
+      $("#confirm").textContent = result.automatic ? "确认整份计划" : "确认这一步";
+      $("#pending").textContent = (result.automatic ? "自动执行 · " : "真实操作 · ") +
+        result.steps.join(" → ") + (result.visual ? " · 逐步核对画面" : "");
     }
     speak(result.spoken || result.reply);
   } catch (error) {
@@ -192,6 +205,31 @@ async function ask(text) {
 }
 $("form").onsubmit = e => { e.preventDefault(); ask($("#text").value); };
 for (const button of document.querySelectorAll(".examples button")) button.onclick = () => ask(button.textContent);
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Only capture on a server-issued challenge. Never reuse a frame from a previous step.
+async function supplyFrames(id, ticket, stream) {
+  let sample = {};
+  while (generation === id && pending?.ticket === ticket) {
+    const progress = await api("progress", {ticket, ...sample});
+    sample = {};
+    if (generation !== id || pending?.ticket !== ticket) return;
+    if (progress.status) state(progress.status);
+    if (progress.request) {
+      const start = video.currentTime;
+      const sampleAfter = performance.now() + 280;
+      const deadline = performance.now() + 4300;
+      do {
+        await delay(80);
+        if (generation !== id || pending?.ticket !== ticket) return;
+        if (!stream || stream !== sharing || stream.getVideoTracks()[0].readyState !== "live" ||
+            performance.now() > deadline) throw Error("共享画面中断或冻结。");
+      } while (performance.now() < sampleAfter || video.currentTime <= start);
+      sample = {request: progress.request, frame: frame()};
+    } else await delay(180);
+  }
+}
+
 $("#confirm").onclick = async () => {
   if (!pending || busy) return;
   const id = ++generation;
@@ -200,8 +238,19 @@ $("#confirm").onclick = async () => {
   controls();
   state("移到目标，按 F8 执行。按 Esc 取消。");
   try {
-    const result = await api("confirm", {ticket: pending});
-    if (id === generation) { append(result.reply, "assistant"); state(""); speak(result.reply); }
+    const {ticket, visual} = pending;
+    const confirmation = api("confirm", {ticket});
+    if (visual) supplyFrames(id, ticket, sharing).catch(async error => {
+      if (generation !== id || pending?.ticket !== ticket) return;
+      await stop();
+      append(error.message, "error");
+    });
+    const result = await confirmation;
+    if (id === generation) {
+      append(result.reply, "assistant", result.results);
+      state("");
+      speak(result.reply);
+    }
   } catch (error) {
     if (id === generation) state(error.message);
   } finally {
@@ -286,14 +335,31 @@ async function init() {
   controls();
   try {
     info = await api("info");
+    if (info.tray) {
+      const timer = setInterval(async () => {
+        try {
+          const result = await api("control");
+          if (result.stopId > info.stopId) {
+            info.stopId = result.stopId;
+            await stop();
+          }
+        } catch {
+          clearInterval(timer);
+          locked = true;
+          await stop();
+        }
+      }, 700);
+    }
     $("#platform").textContent = (info.system === "Darwin" ? "macOS" : info.system) + " · 本机会话";
     $("#provider").textContent = info.model ? "本机模型 · " + info.model : "本地指令模式 · 未连接模型";
-    $("#mode").textContent = info.drive ? "逐步确认" : "仅预演";
+    $("#mode").textContent = info.auto ? "计划确认" : info.drive ? "逐步确认" : "仅预演";
     if (info.drive) {
       $("#mode").classList.add("live");
-      $("#notice").textContent = "真实输入须逐步确认。模型建议仅预演。";
+      $("#notice").textContent = info.auto ? "确认后自动执行导航计划，逐步验证。Esc 可中断。" :
+        "真实输入须逐步确认。模型建议仅预演。";
     }
     if (info.model) $("#screenInfo").textContent = "提问时截取一帧，开放问题会把画面交给本机模型。";
+    if (info.drive) $("#screenInfo").textContent = "请只共享目标窗口。执行前后会采样，共享画面交给已连接的本机视觉模型。";
     if (!navigator.mediaDevices?.getDisplayMedia) $("#screenInfo").textContent = "浏览器不支持共享屏幕。";
     $("#voice").disabled = !synth;
     $("#voice").checked = !!synth;

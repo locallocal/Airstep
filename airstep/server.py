@@ -13,14 +13,15 @@ FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascrip
 
 
 class Server(ThreadingHTTPServer):
-    def __init__(self, port=0, model=None, stt=None, enable_drive=False):
+    def __init__(self, port=0, model=None, stt=None, enable_drive=False, auto=False, tray=False):
         super().__init__(("127.0.0.1", port), Handler)
         self.host = f"127.0.0.1:{self.server_port}"
         self.secret = secrets.token_urlsafe(32)
         self.stt = stt
-        self.session = Session(model, drive if enable_drive else None)
+        self.session = Session(model, drive if enable_drive else None, auto)
+        self.stop_id = 0
         self.info = {**capabilities(), "model": model.name if model else None,
-                     "stt": bool(stt), "drive": enable_drive}
+                     "stt": bool(stt), "drive": enable_drive, "auto": auto, "tray": tray}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -70,7 +71,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     raise ValueError("请求格式错误。")
                 if self.path == "/info":
-                    result = app.info
+                    result = dict(app.info, stopId=app.stop_id)
+                elif self.path == "/control":
+                    result = {"stopId": app.stop_id}
+                elif self.path == "/progress":
+                    result = app.session.progress(body.get("ticket"), body.get("request"), body.get("frame"))
                 elif self.path == "/ask":
                     result = app.session.ask(body.get("text"), body.get("frame"))
                 elif self.path == "/confirm":
