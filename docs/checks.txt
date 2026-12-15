@@ -1,0 +1,77 @@
+Airstep 0.2.0 / 2026-12-15 / local macOS arm64
+Python 3.9.6
+.......................................
+----------------------------------------------------------------------
+Ran 39 tests in 3.258s
+
+OK
+Python 3.12.15
+test_change_while_verifying (tests.test_automation.AutomationTests.test_change_while_verifying) ... ok
+test_echo_and_takeover (tests.test_automation.AutomationTests.test_echo_and_takeover) ... ok
+test_one_unsafe_step_keeps_entire_plan_in_preview (tests.test_automation.AutomationTests.test_one_unsafe_step_keeps_entire_plan_in_preview) ... ok
+test_opt_in_and_bound_source_required (tests.test_automation.AutomationTests.test_opt_in_and_bound_source_required) ... ok
+test_stale_before (tests.test_automation.AutomationTests.test_stale_before) ... ok
+test_stop_while_verifying (tests.test_automation.AutomationTests.test_stop_while_verifying) ... ok
+test_tray (tests.test_automation.AutomationTests.test_tray) ... ok
+test_two_steps_final_goal_and_one_shot (tests.test_automation.AutomationTests.test_two_steps_final_goal_and_one_shot) ... ok
+test_unchanged_after (tests.test_automation.AutomationTests.test_unchanged_after) ... ok
+test_verification_negative (tests.test_automation.AutomationTests.test_verification_negative) ... ok
+test_verifier_rejects_ambiguous_results (tests.test_automation.AutomationTests.test_verifier_rejects_ambiguous_results) ... ok
+test_wrong_frame_source_and_replay (tests.test_automation.AutomationTests.test_wrong_frame_source_and_replay) ... ok
+test_abort_before_event (tests.test_desktop.DesktopTests.test_abort_before_event) ... ok
+test_backend_dispatch (tests.test_desktop.DesktopTests.test_backend_dispatch) ... ok
+test_esc (tests.test_desktop.DesktopTests.test_esc) ... ok
+test_linux_platform (tests.test_desktop.DesktopTests.test_linux_platform) ... ok
+test_no_evidence_or_injected (tests.test_desktop.DesktopTests.test_no_evidence_or_injected) ... ok
+test_no_modifier_chord (tests.test_desktop.DesktopTests.test_no_modifier_chord) ... ok
+test_release_on_error (tests.test_desktop.DesktopTests.test_release_on_error) ... ok
+test_revalidate (tests.test_desktop.DesktopTests.test_revalidate) ... ok
+test_takeover (tests.test_desktop.DesktopTests.test_takeover) ... ok
+test_auth (tests.test_pipeline.ApiTests.test_auth) ... ok
+test_bad_data (tests.test_pipeline.ApiTests.test_bad_data) ... ok
+test_dry_end_to_end (tests.test_pipeline.ApiTests.test_dry_end_to_end) ... ok
+test_expiry_and_revocation (tests.test_pipeline.PipelineTests.test_expiry_and_revocation) ... ok
+test_frames_and_history (tests.test_pipeline.PipelineTests.test_frames_and_history) ... ok
+test_inflight_model_discarded (tests.test_pipeline.PipelineTests.test_inflight_model_discarded) ... ok
+test_interrupt_executor (tests.test_pipeline.PipelineTests.test_interrupt_executor) ... ok
+test_invalid_frame (tests.test_pipeline.PipelineTests.test_invalid_frame) ... ok
+test_model_cannot_issue_ticket (tests.test_pipeline.PipelineTests.test_model_cannot_issue_ticket) ... ok
+test_no_frame_no_coordinates (tests.test_pipeline.PipelineTests.test_no_frame_no_coordinates) ... ok
+test_preview_for_compound_or_type (tests.test_pipeline.PipelineTests.test_preview_for_compound_or_type) ... ok
+test_preview_without_driver (tests.test_pipeline.PipelineTests.test_preview_without_driver) ... ok
+test_quick_route (tests.test_pipeline.PipelineTests.test_quick_route) ... ok
+test_reject_risk_and_bad_arguments (tests.test_pipeline.PipelineTests.test_reject_risk_and_bad_arguments) ... ok
+test_single_use (tests.test_pipeline.PipelineTests.test_single_use) ... ok
+test_spoken_steps_omit_typed_content (tests.test_pipeline.PipelineTests.test_spoken_steps_omit_typed_content) ... ok
+test_vision_payload (tests.test_pipeline.ProviderTests.test_vision_payload) ... ok
+test_voice_payload (tests.test_pipeline.ProviderTests.test_voice_payload) ... ok
+
+----------------------------------------------------------------------
+Ran 39 tests in 3.253s
+
+OK
+你好 {'source': 'local', 'steps': [], 'reply': '你好，我是 Airstep。你可以让我预演向下滚动，或问我现在几点。'}
+向下滚动；press tab {'source': 'direct', 'steps': ['scroll -3', 'press tab'], 'spoken': '仅预演，未执行。共 2 步。向下滚动 3 格，然后按下制表键。', 'reply': '仅预演，未执行。共 2 步。'}
+删除文件 涉及敏感或不可逆操作，已拦截。请手动处理。
+停止 {'reply': '已停止。', 'steps': [], 'source': 'stop'}
+{
+  "system": "Darwin",
+  "backend": "darwin",
+  "pynput": true
+}
+只检查平台与包是否存在，未探测权限或设备。
+PASS: layout, final transcripts, TTS, frame capture, cancellation and reset (simulated media)
+PASS: browser approval, 4 fresh frame requests and verified plan (simulated driver/model)
+PASS: layout, final transcripts, TTS, frame capture, cancellation and reset (simulated media)
+pkgbuild: Adding component at Applications/Airstep.app
+pkgbuild: Adding component at Applications/Airstep.app/Contents/Resources/airstep/native/AirstepTray.app
+pkgbuild: Wrote package to dist/Airstep-0.2.0-macOS-universal.pkg
+Airstep-0.2.0-macOS-universal.pkg 5e80d207c6d8e11cc7b547cd17267aaf6483fc3e4e833afce75dc7fa0f769c88
+Airstep-0.2.0-Windows-x64-Setup.exe 612b914fdb2cae0e10a03536f0751d03eb1825340a9c05d36b22842f7c83dc5b
+airstep_0.2.0_all.deb e37d98cd58f4df307d2fe5bf35feee933ab0faa7c48969f93b5e0af738795297
+PASS macOS package: plist, launcher, payload, universal tray, host menu callbacks, demo
+PASS Windows package structure: PE x64, embedded ZIP, CRC, payload, launcher and tray script
+PASS Linux package structure: deb 2.0, control, payload, mode, launcher and desktop entry
+Airstep-0.2.0-Windows-x64-Setup.exe: OK
+Airstep-0.2.0-macOS-universal.pkg: OK
+airstep_0.2.0_all.deb: OK
