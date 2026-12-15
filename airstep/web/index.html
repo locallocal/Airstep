@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN" data-type="software">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="page-type" content="software"><meta name="site-kind" content="software">
+  <meta name="description" content="Airstep 桌面助手。用语音或文字提问，预演桌面操作。">
+  <title>Airstep · 桌面助手</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol viewBox="0 0 24 24" id="sound"><path d="M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4"/></symbol>
+  <symbol viewBox="0 0 24 24" id="monitor"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-4 0h8"/></symbol>
+  <symbol viewBox="0 0 24 24" id="mic"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4"/></symbol>
+  <symbol viewBox="0 0 24 24" id="send"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+  <symbol viewBox="0 0 24 24" id="shield"><path d="M12 2 3 6v5q0 7 9 11 9-4 9-11V6Z"/><path d="m8 12 3 3 5-6"/></symbol>
+  <symbol viewBox="0 0 24 24" id="stop"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol>
+</svg>
+<header>
+  <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M3 28 16 6q2-3 4 0l4 7-9 15Z M19 28l7-12 7 12Z"/></svg>Airstep</div>
+  <span id="mode">正在连接</span>
+  <button id="stopAll"><svg><use href="#stop"/></svg>停止<kbd>Esc</kbd></button>
+</header>
+<main>
+  <section class="workspace">
+    <div class="row"><h1>对话</h1><button id="clear" class="plain">清空对话</button></div>
+    <div id="thread">
+      <div id="intro">
+        <svg viewBox="0 0 240 108" id="wave" aria-hidden="true">
+          <path d="M8 52v4m10-7v10m10-13v16m10-23v30m10-36v42m10-35v28m10-21v14m10-20v26m10-39v52m10-65v78m10-68v58m10-46v34m10-39v44m10-63v82m10-70v58m10-43v28m10-23v18m10-24v30m10-34v38m10-30v22m10-18v14m10-12v10m10-7v4"/>
+        </svg>
+        <h2>想让我帮你做什么？</h2>
+        <p id="hint">输入指令，或点麦克风说话。</p>
+        <div class="examples"><button>现在几点了</button><button>向下滚动</button><button>下一页；按下制表键</button></div>
+      </div>
+      <div id="log" role="log" aria-label="对话记录"></div>
+    </div>
+    <div id="approval" hidden>
+      <strong id="pending"></strong>
+      <p>确认后 15 秒内将鼠标移到目标，按下并松开 F8，保持静止 0.8 秒。F8 也会传给前台应用。请核对焦点并松开所有修饰键。</p>
+      <button id="confirm">确认这一步</button><button id="cancel">取消</button>
+    </div>
+    <div id="state" role="status"></div>
+    <form>
+      <button type="button" id="listen" title="开始或结束语音输入" aria-label="开始或结束语音输入" disabled><svg><use href="#mic"/></svg></button>
+      <input id="text" maxlength="1000" aria-label="输入问题或桌面指令" placeholder="输入问题或桌面指令…" autocomplete="off" disabled>
+      <button id="submit" title="发送" aria-label="发送" disabled><svg><use href="#send"/></svg></button>
+    </form>
+    <small><svg><use href="#shield"/></svg><span id="notice">预演不会移动鼠标或输入文字</span></small>
+  </section>
+  <aside>
+    <section>
+      <h2><svg><use href="#monitor"/></svg>屏幕</h2>
+      <div id="preview"><span id="placeholder">未共享画面</span><video muted playsinline hidden></video></div>
+      <button id="share" disabled>选择共享窗口</button>
+      <p id="screenInfo">每次提问时获取一帧。请避开敏感信息。</p>
+    </section>
+    <section>
+      <h2><svg><use href="#sound"/></svg>语音</h2>
+      <label class="row" for="voice">朗读回复<input type="checkbox" role="switch" id="voice"></label>
+      <label class="row" for="lang">语言<select id="lang"><option value="zh-CN">普通话</option><option value="en-US">English</option></select></label>
+      <p id="speechInfo"></p>
+    </section>
+    <section id="environment"><div id="platform"></div><p id="provider"></p></section>
+  </aside>
+</main>
+<dialog>
+  <h2>启用语音输入？</h2>
+  <p id="consent"></p><p>识别结束后会自动提交这一句话。麦克风按钮可以结束录音，按 Esc 可丢弃。</p>
+  <div class="row"><button id="decline">取消</button><button id="allow">继续</button></div>
+</dialog>
+</body>
+</html>
