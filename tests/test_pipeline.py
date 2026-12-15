@@ -33,6 +33,12 @@ class PipelineTests(unittest.TestCase):
         self.assertNotIn("ticket", result)
         self.assertIn("未执行", result["reply"])
 
+    def test_spoken_steps_omit_typed_content(self):
+        result = self.session.ask("type sample")
+        self.assertNotIn("sample", result["spoken"])
+        self.assertIn("6 个字符", result["spoken"])
+        self.assertIn("下一页键", self.session.ask("下一页")["spoken"])
+
     def test_preview_for_compound_or_type(self):
         for text in ["press tab;click", "输入 hello", "click 1 1"]:
             self.assertNotIn("ticket", self.session.ask(text, FRAME))

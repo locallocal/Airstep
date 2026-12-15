@@ -29,6 +29,19 @@ class DesktopTests(unittest.TestCase):
         self.guard.press(KEY.esc)
         self.assertTrue(self.cancel.is_set())
 
+    def test_no_modifier_chord(self):
+        ctrl = Mock()
+        ctrl.name = "ctrl_l"
+        self.guard.move(1, 1)
+        self.guard.press(ctrl)
+        self.guard.press(KEY.f8)
+        self.guard.release(KEY.f8)
+        self.assertFalse(self.guard.ready.is_set())
+        self.guard.release(ctrl)
+        self.guard.press(KEY.f8)
+        self.guard.release(KEY.f8)
+        self.assertTrue(self.guard.ready.is_set())
+
     def test_no_evidence_or_injected(self):
         self.guard.press(KEY.f8)
         self.guard.release(KEY.f8)

@@ -64,6 +64,28 @@ try {
   }
   await call("Runtime.enable");
   await call("Page.enable");
+  if (process.env.CHECK_LOCAL_VOICE) {
+    // Exercise synthesis without recognition, networking or speaker output.
+    await call("Page.navigate", {url: new URL(url).origin});
+    await until(() => run('document.readyState === "complete" && !!document.querySelector("#voice")'), "page");
+    await run("speechSynthesis.getVoices().length");
+    await sleep(500);
+    const local = await call("Runtime.evaluate", {userGesture:true, awaitPromise:true, returnByValue:true,
+      expression:`new Promise(resolve => {
+        const voice = speechSynthesis.getVoices().find(v => v.localService && /^zh[-_]CN/i.test(v.lang));
+        if (!voice) return resolve("no local zh-CN voice");
+        const u = new SpeechSynthesisUtterance("你好，我是桌面助手。");
+        u.voice = voice;
+        u.lang = voice.lang;
+        u.onend = () => resolve("onend " + voice.lang);
+        u.onerror = e => resolve(e.error);
+        speechSynthesis.speak(u);
+        setTimeout(() => {speechSynthesis.cancel(); resolve("timeout")}, 6000);
+      })`});
+    console.log("Browser local voice, muted:", local.result?.value);
+    await call("Page.navigate", {url:"about:blank"});
+    await until(() => run('location.href==="about:blank"'), "reset page");
+  }
   await call("Page.addScriptToEvaluateOnNewDocument", {source:`
     window.spoken = [];
     window.SpeechRecognition = class {
@@ -99,7 +121,7 @@ try {
   assert.equal(await run('document.querySelectorAll("article").length'),0);
   await run('rec.say("向下滚动。",true)');
   await until(() => run('spoken.length === 1'), "spoken reply");
-  assert.match(await run('spoken[0]'), /scroll -3/);
+  assert.match(await run('spoken[0]'), /向下滚动 3 格/);
   await run('document.querySelector("#share").click()');
   await until(() => run('document.querySelector("video").readyState >= 2'), "synthetic stream");
   await run('ask("屏幕上有什么")');

@@ -1,6 +1,7 @@
 "use strict";
 const $ = selector => document.querySelector(selector);
-const secret = location.hash.slice(1);
+const secret = location.hash.slice(1) || sessionStorage.getItem("session") || "";
+sessionStorage.setItem("session", secret);
 history.replaceState(null, "", "/");
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 const synth = window.speechSynthesis;
@@ -182,7 +183,7 @@ async function ask(text) {
       pending = result.ticket;
       $("#pending").textContent = "真实操作 · " + result.steps[0];
     }
-    speak(result.reply + (result.steps.length ? " " + result.steps.join("，") : ""));
+    speak(result.spoken || result.reply);
   } catch (error) {
     if (id === generation) { state(""); append(error.message, "error"); speak(error.message); }
   } finally {

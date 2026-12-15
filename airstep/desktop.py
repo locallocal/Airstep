@@ -4,6 +4,7 @@ import os
 import platform
 import threading
 import time
+from contextlib import ExitStack
 
 from .planning import parse
 
@@ -30,16 +31,20 @@ class Guard:
         self.moved = False
         self.down = False
         self.ready = threading.Event()
+        self.modifiers = set()
 
     def press(self, key, injected=False):
         if key == self.key.esc or self.ready.is_set():
             self.cancel.set()
-        elif key == self.key.f8 and not injected and self.moved:
-            self.down = True
-        elif self.down:
+        elif self.down and key != self.key.f8:
             self.cancel.set()
+        elif key == self.key.f8 and not injected and self.moved and not self.modifiers:
+            self.down = True
+        elif getattr(key, "name", "").split("_")[0] in {"ctrl", "alt", "shift", "cmd"}:
+            self.modifiers.add(key)
 
     def release(self, key, injected=False):
+        self.modifiers.discard(key)
         if self.down and key == self.key.f8 and not injected:
             self.ready.set()
         elif self.down:
@@ -97,9 +102,12 @@ def drive(action, cancel):
         return all(item.is_alive() and item.running and getattr(item, "IS_TRUSTED", True)
                    for item in listeners)
 
-    try:
+    with ExitStack() as cleanup:
         for listener in listeners:
+            if cancel.is_set():
+                raise ValueError("已取消操作。")
             listener.start()
+            cleanup.callback(listener.stop)
         deadline = time.monotonic() + 15
         while not guard.ready.wait(0.04):
             if cancel.is_set():
@@ -111,6 +119,3 @@ def drive(action, cancel):
         if cancel.wait(0.8) or not healthy():
             raise ValueError("检测到用户接管或监听失效，已取消。")
         emit(action, mouse, keyboard, cancel, healthy)
-    finally:
-        for listener in listeners:
-            listener.stop()

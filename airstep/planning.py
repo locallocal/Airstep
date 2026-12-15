@@ -26,6 +26,18 @@ class Action:
     def describe(self):
         return (self.verb + " " + self.arg).strip()
 
+    def spoken(self):
+        if self.verb == "scroll":
+            direction = "上" if int(self.arg) > 0 else "下"
+            return f"向{direction}滚动 {abs(int(self.arg))} 格"
+        if self.verb == "click":
+            return "点击画面中的指定位置" if self.arg else "在鼠标当前位置单击"
+        if self.verb == "type":
+            return f"输入 {len(self.arg)} 个字符"
+        names = {"tab": "制表", "page_up": "上一页", "page_down": "下一页",
+                 "up": "上方向", "down": "下方向", "left": "左方向", "right": "右方向"}
+        return "按下" + names[self.arg] + "键"
+
     @property
     def drivable(self):
         return self.verb in {"scroll", "press"} or self == Action("click")

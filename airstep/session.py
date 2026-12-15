@@ -76,6 +76,8 @@ class Session:
                 reply = "等待确认，尚未执行。"
             elif actions:
                 reply = "仅预演，未执行。" + (reply or f"共 {len(actions)} 步。")
+            if actions:
+                result["spoken"] = reply + "，然后".join(a.spoken() for a in actions) + "。"
             if source == "model":
                 self.history.extend([{"role": "user", "content": text},
                                      {"role": "assistant", "content": reply}])
