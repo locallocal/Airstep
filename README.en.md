@@ -2,19 +2,37 @@
 
 [简体中文](README.md) | English
 
-Airstep is a desktop assistant prototype for Windows, macOS, and Linux. A Python process serves the control panel on your computer. You can ask questions by text or voice, listen to replies, and review proposed actions. Airstep defaults to preview mode. Version 0.2.0 includes an optional native system tray and three locally built installer candidates. Installation has yet to be verified on each platform.
+Airstep is a desktop assistant for macOS, Windows, and Linux. The native apps take voice commands and respond in text. Voice output has been removed. The separate Python web app still accepts typed commands and defaults to preview mode.
 
-## Rust desktop app (0.3.0-dev, experimental)
+## Rust desktop app (0.5.3, experimental)
 
-By default, Airstep shows a single menu bar or system tray icon. Click it to expand a compact native panel for text input, previews, single-step confirmation, and stopping tasks. Collapsing the panel cancels the current task. Select “语音与屏幕…” (Voice and screen) to open the full panel in a browser. Rust manages the desktop process and interaction state. The local service still requires Python 3.9+. The 0.2.0 installers do not include this version.
+The native desktop uses a vision model for each decision. Without an image-capable model and a usable screen frame, it cannot open a browser, search, type or scroll. The separate web preview rules are outside the native control path. Python 3.9+ is required. Full display capture on Mac requires macOS 14+.
 
-With Rust and the platform toolchain already available, run the following from the project root. Append `-- --show` to expand the panel on startup.
+On Mac, quit the previous version from the menu bar A, then open Airstep.app. The click-through badge follows the pointer or target control. Once authorized, the app listens automatically and captures the display under the pointer. Choose a vision model in the A menu under “模型与服务” (Models and services). To use an existing Codex CLI login, explicitly allow external text and screenshot sharing, save, then resume listening. Addressing the external model with “助手” or “Airstep” sends transcripts and full-display images to the service and may use account quota. Avoid sensitive screens. Codex uses temporary JPEGs, removed on normal exit.
+
+Try “Airstep, open the browser and search for space news” or “Airstep, open example.com”. Supported ordinary actions need no confirmation. The model must operate the browser step by step to search. Typing and submission require focus checks. Only a single eligible file selected in Finder can be moved to Trash. Confirm within 15 seconds with Control + Option + Return or via the menu. Say “stop”, right-click the menu bar A or press Control + Option + period to stop. See the [guide and acceptance record](docs/computer-use.md) and [latency research](docs/computer-use.md#延迟研究) (Chinese).
+
+With Rust and the platform toolchain available, run this command at the project root. Append `-- --no-mic` to disable native voice input and Mac display capture. Mac voice input requires the .app bundle with permission descriptions.
 
 ```sh
 cargo run --manifest-path desktop/Cargo.toml --locked --offline
 ```
 
 Only macOS ARM64 has been built and exercised, with partial workflow coverage. The Windows and Linux adapters have yet to be compiled or run on their target systems. See the [migration plan, requirements, and verification record](docs/rust-desktop.md) (in Chinese).
+
+## Hands-free turns, text location, and model selection in the separate web app
+
+Open “模型与服务” (Models and services) in the full panel. Built-in commands are the default. Options include local HTTP, an existing Codex CLI or Claude Code login, OpenAI, Anthropic, Gemini, DeepSeek, international Qwen, OpenRouter and a custom compatible HTTPS endpoint. CLI tools may go online. Claude Code accepts text only. Codex can receive images with separate consent. Cloud text and screenshot sharing require separate consent. Saving changes clears context and stops sharing. Settings last for this process only. Select the provider at launch for live input.
+
+- Enable “连续对话” (Hands-free turns) with browser recognition for up to five turns after consent. An approval request, stopping, moving the page into the background or a recognition failure ends the loop.
+- The page monitors visual changes during sharing. With Mac Vision enabled, enter “读屏” (Read screen) or “找到 搜索” (Find 搜索) to read or mark text. Marks are for guidance only. Say “a little more” within 45 seconds after scrolling to request another safety-checked step.
+- The commands below select external services. Open-ended questions may incur charges. Review [data flow, model requirements and test results](docs/live-assistant.md) (Chinese) first. Codex completed real inference on synthetic images and also experienced timeouts. Claude Code and other cloud providers have not been verified with live services.
+
+```sh
+python -m airstep --open --provider codex
+python -m airstep --open --provider claude
+python -m airstep --open --provider custom --model MODEL_ID
+```
 
 ## Run from the project directory
 
@@ -28,10 +46,10 @@ python -m airstep --open
 
 On macOS and Linux, you can use `python3`. On Windows, you can use `py -3`. On the current development machine, you can run `.venv/bin/python -m airstep --open` directly. If you omit `--open`, open the temporary link printed in the terminal manually. The link contains a random token for the current process. Keep it private. Press Ctrl+C to stop the service.
 
-1. Enter “现在几点了” (“What time is it?”), then try “向下滚动；press tab” (“Scroll down, then press Tab”). The panel shows the plan and reads the explanation aloud in Chinese. You can turn off spoken replies on the right.
-2. For voice input, first read the information on the right about where your data goes. Click the microphone, confirm, and say one sentence. The browser submits only the final transcript. Turning the microphone back on interrupts spoken replies. When using local transcription, click a second time to end the recording. The maximum recording time is 20 seconds.
-3. For visual input, click “选择共享窗口” (Choose a window to share). Select a test window that contains no private information. Airstep captures one frame when you ask a question, with the longer side capped at 1280 pixels. Without a connected model, it can only report the frame dimensions and whether the image has changed. Click “停止共享” (Stop sharing) to end capture.
-4. Click “停止” (Stop) on the page or press Esc to cancel the current turn, stop recording and speech playback, and end screen sharing. With the page focused, press Esc twice within one second to lock the panel. Click “清空对话” (Clear conversation) to unlock it. Stopping cannot recall data or input events already sent.
+1. Enter “现在几点了” (“What time is it?”), then try “向下滚动；press tab” (“Scroll down, then press Tab”). The panel shows the plan.
+2. For voice input, first read the information on the right about where your data goes. Click the microphone, confirm, and say one sentence. The browser submits only the final transcript. An interim stop command can cancel the turn. When using local transcription, click a second time to end the recording. The maximum recording time is 20 seconds.
+3. For visual input, click “选择共享窗口” (Choose a window to share). Select a test window that contains no private information. Airstep captures one frame when you ask a question, with the longer side capped at 1280 pixels. Without a vision model it reports dimensions and changes. The Mac desktop build can also read text. Click “停止共享” (Stop sharing) to end capture.
+4. Click “停止” (Stop) on the page or press Esc to cancel the current turn, stop recording, and end screen sharing. With the page focused, press Esc twice within one second to lock the panel. Click “清空对话” (Clear conversation) to unlock it. Stopping cannot recall data or input events already sent.
 
 **Permissions.** Voice input requires microphone access. Screen sharing requires permission from both the browser and the operating system. Optional live input may require Accessibility and Input Monitoring permissions. You can decline permissions and continue using text in preview mode. Airstep does not automatically install software, change permissions, or configure model credentials.
 
@@ -44,12 +62,12 @@ On macOS and Linux, you can use `python3`. On Windows, you can use `py -3`. On t
 | 下一页 (Page Down), 上一页 (Page Up), `press tab` | Allowed keys are tab, up, down, left, right, page_up, and page_down. |
 | 点击 (Click), `click` | Click once at the current pointer position. |
 | `click 120 60` | Preview only. Coordinates are relative to the top-left corner of the scaled image. A frame is required. |
-| `type Hello`, `输入 你好` (Type “Hello” in Chinese) | Preview a single line of text only. The spoken explanation gives only the character count. |
+| `type Hello`, `输入 你好` (Type “Hello” in Chinese) | Preview a single line of text only. The summary gives only the character count. |
 | `scroll -2; press tab` | Separate up to six steps with semicolons. Preview only. One invalid step causes Airstep to reject the entire sequence. |
 
 ## Optional open-ended conversation, visual planning, and speech transcription
 
-By default, Airstep uses rules and short replies. **Open-ended, multi-turn conversations require a local model service that is already running.** Replace the example ports and model names below with those of your existing services. These commands do not download or start models. You can use either service on its own or both together.
+By default, Airstep uses rules and short replies. **Open-ended conversations require a connected model.** This section covers local HTTP. Replace the example ports and model names below with those of your existing services. These commands do not download or start models. You can use either service on its own or both together.
 
 ```sh
 python -m airstep --open --model-port 8080 --model my-vision-model
@@ -59,7 +77,7 @@ python -m airstep --open --stt-port 8081 --stt-model whisper-1
 - Chat uses `http://127.0.0.1:<端口>/v1/chat/completions`. Replace the placeholder 端口 with the port number. Open-ended questions include the last four turns of conversation with the model and, while sharing, the current JPEG frame. The service must return a JSON string in `choices[0].message.content`, for example `{"reply":"建议向下滚动。","steps":["scroll -3"]}` (“I suggest scrolling down”). Requests with frames require a model that accepts images. By default, Airstep only previews model suggestions.
 - Speech transcription uses `/v1/audio/transcriptions` with the multipart fields `model` and `file`. The service should accept the WebM, MP4, or Ogg format recorded by your browser and return a response such as `{"text":"向下滚动"}` (“Scroll down”). If you omit the transcription port, Airstep uses browser speech recognition. Support varies by browser.
 - The local HTTP adapters send no credentials and do not follow redirects. Connect only to local services you trust. Those services may store or forward data.
-- **Browser speech features may use the network.** [SpeechRecognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition) may send audio to the browser vendor. [SpeechSynthesis](https://developer.mozilla.org/en-US/docs/Web/API/SpeechSynthesis) prefers a matching local voice and falls back to the browser default. For strictly offline use, turn off spoken replies and use text or a local transcription service you have verified works offline.
+- **Browser speech features may use the network.** [SpeechRecognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition) may send audio to the browser vendor. For strictly offline use, use text or a verified offline transcription service.
 - Airstep does not intentionally write conversations, recordings, or screenshots to disk. Click “清空对话” (Clear conversation) to clear both the visible history and the server's conversation context. The tab stores the token in sessionStorage. The service binds only to 127.0.0.1 and checks the Host, Origin, and token. Use a single tab because all tabs connected to the same process share state.
 
 ## Optional live input (experimental)
@@ -110,6 +128,6 @@ node tests/browser.mjs
 AIRSTEP_SIMULATION=1 node tests/browser.mjs
 ```
 
-The Python tests use only the standard library. The JavaScript checks require Node 22+ to be installed, and the browser integration tests also require Chrome. Set the `CHROME` and `PYTHON` environment variables to specify executable paths. The second browser test also simulates planning, verification, and mouse and keyboard input. The example uses POSIX shell syntax. The browser tests use temporary directories and simulated media without accessing the actual screen or microphone. Set `CHECK_LOCAL_VOICE=1` to also run a muted check of an existing local Chinese text-to-speech voice. Check its separately reported status. Passing the simulated tests does not establish that the voice check succeeded.
+The Python tests use only the standard library. The JavaScript checks require Node 22+ to be installed, and the browser integration tests also require Chrome. Set the `CHROME` and `PYTHON` environment variables to specify executable paths. The second browser test also simulates planning, verification, and mouse and keyboard input. The example uses POSIX shell syntax. The browser tests use temporary directories and simulated media without accessing the actual screen or microphone.
 
 See the [architecture and Freefall research](docs/design.md) and the [platform verification records and next steps](docs/validation.md) for details.

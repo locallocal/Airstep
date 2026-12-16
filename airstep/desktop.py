@@ -142,8 +142,23 @@ def foreground(system):
             display.close()
 
 
+def modifiers_down(system):
+    if system == "Windows":
+        import ctypes
+        return any(ctypes.windll.user32.GetAsyncKeyState(k) & 0x8000
+                   for k in (1, 2, 4, 16, 17, 18, 91, 92))
+    if system == "Linux":
+        from Xlib.display import Display
+        display = Display()
+        try:
+            return bool(display.screen().root.query_pointer().mask & 0x1f4d)
+        finally:
+            display.close()
+    return True
+
+
 @contextmanager
-def armed(cancel, *, pin=False):
+def armed(cancel, *, pin=False, direct=False):
     info = capabilities()
     if not info["backend"] or not info["pynput"]:
         raise ValueError("当前环境无法开启键鼠接管。")
@@ -153,6 +168,9 @@ def armed(cancel, *, pin=False):
                for cls in (keyboard.Listener, mouse.Listener, keyboard.Controller, mouse.Controller)):
         raise ValueError("键鼠后端与当前系统不匹配。")
     guard = Guard(cancel, keyboard.Key)
+    if direct:
+        guard.down = True
+        guard.ready.set()
     listeners = [
         mouse.Listener(on_move=guard.move, on_click=guard.click,
                        on_scroll=guard.scroll),
@@ -169,6 +187,11 @@ def armed(cancel, *, pin=False):
                 raise ValueError("已取消操作。")
             listener.start()
             cleanup.callback(listener.stop)
+        if direct:
+            deadline = time.monotonic()+.5
+            while not healthy():
+                if cancel.wait(.005) or time.monotonic() > deadline:
+                    raise ValueError("无法监听用户接管，已拒绝执行。")
         deadline = time.monotonic() + 15
         while not guard.ready.wait(0.04):
             if cancel.is_set():
@@ -180,15 +203,17 @@ def armed(cancel, *, pin=False):
         target = foreground(info["system"]) if pin else None
 
         def safe():
-            return (healthy() and (not pin or (target and foreground(info["system"]) == target))
+            return (healthy() and (not direct or not modifiers_down(info["system"])) and (not pin or (target and foreground(info["system"]) == target))
                     and not cancel.is_set())
 
-        if cancel.wait(0.8) or not safe():
+        if cancel.wait(.025 if direct else 0.8) or not safe():
             raise ValueError("检测到用户接管或监听失效，已取消。")
 
         def send(action):
             if not safe():
                 raise ValueError("监听失效、用户接管或前台窗口改变。")
+            if direct and action is None:
+                return
             guard.expect(action, info["backend"] == "xorg")
             emit(action, mouse, keyboard, cancel, safe)
 

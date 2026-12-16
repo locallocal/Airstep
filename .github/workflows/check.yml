@@ -21,3 +21,10 @@ jobs:
       - run: python -m airstep demo
       - run: python -m airstep doctor
       - run: node --check airstep/web/app.js
+      - run: node --check airstep/web/screen.js
+      - run: cargo test --manifest-path desktop/Cargo.toml --locked --offline
+      - run: cargo build --manifest-path desktop/Cargo.toml --release --locked --offline
+      - if: runner.os != 'Windows'
+        run: python desktop/distribute.py desktop/target/release/airstep-desktop
+      - if: runner.os == 'Windows'
+        run: python desktop/distribute.py desktop/target/release/airstep-desktop.exe

@@ -1,0 +1,209 @@
+// All task decisions come from the visual model. The client owns permission,
+// observation freshness, interruption, target identity and the delete gate.
+static NSUInteger turnID;
+static BOOL working;
+static NSData *baseline, *candidate;
+static CGDirectDisplayID turnDisplay;
+static pid_t observedPID;
+static id observedWindow, observedField;
+static double feedbackDeadline, settleAt;
+static double uptime(void) { return NSProcessInfo.processInfo.systemUptime; }
+
+static double finalAt, capturedAt, sentAt;
+static void timing(const char *name, double start) {
+    if (start && [NSProcessInfo.processInfo.environment[@"AIRSTEP_TIMINGS"] isEqual:@"1"])
+        fprintf(stderr,"computer_use %s_ms=%.2f\n",name,1000*(uptime()-start));
+}
+
+static void invalidateTurn(void) {
+    ++turnID;
+    working = NO;
+    panel.trash = nil;
+    baseline = candidate = nil;
+    observedWindow = observedField = nil;
+    clearTyped();
+    forgetTarget();
+    disarm();
+}
+
+static void abortTurn(NSString *reason) {
+    invalidateTurn();
+    panel.send(AbortTask,NULL);
+    [panel caption:reason];
+}
+
+static BOOL sameTarget(void) {
+#ifdef AIR_E2E_TEST
+    return working;
+#else
+    AirScreen *s = panel.screen;
+    if (!working || !s.active || !s.frame || !s.last || !baseline || s.display!=turnDisplay ||
+        !NSPointInRect(NSEvent.mouseLocation,s.bounds) || IsSecureEventInputEnabled() ||
+        uptime()-s.time>1.5 || different(baseline,s.last) ||
+        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=observedPID) return NO;
+    if (observedWindow && ![observedWindow isEqual:CFBridgingRelease(focusedWindow(observedPID))]) return NO;
+    return YES;
+#endif
+}
+
+static void observeFrame(NSString *goal) {
+    if (!working) return;
+    AirScreen *screen = panel.screen;
+    if (!screen.frame || !screen.last || screen.display!=turnDisplay || uptime()-screen.time>1.5 ||
+        IsSecureEventInputEnabled()) { abortTurn(@"未获取到新画面，已取消。"); return; }
+    capturedAt = uptime();
+    if (goal.length) finalAt = capturedAt;
+    else timing("dispatch_to_stable_frame",actionAt);
+    baseline = screen.last;
+    observedPID = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    observedWindow = observedField = nil;
+#if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
+    if (AXIsProcessTrusted()) {
+        observedWindow = CFBridgingRelease(focusedWindow(observedPID));
+        observedField = focusedField(observedPID);
+        if ([axValue(observedField,kAXSubroleAttribute) isEqual:@"AXSecureTextField"]) {
+            abortTurn(@"密码输入中，已取消。"); return;
+        }
+    }
+#endif
+    NSString *focus = @"unknown";
+#ifdef AIR_E2E_TEST
+    if (!goal.length && (simulatedKind==6 || simulatedKind==5)) focus = @"address";
+#else
+    if (addressBar(observedField,observedWindow)) focus = @"address";
+    else if (observedField && [@[@"AXTextField",@"AXTextArea"] containsObject:axValue(observedField,kAXRoleAttribute)]) focus = @"text";
+#endif
+    id snapshot = screen.frame;
+    NSUInteger token = turnID;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        @autoreleasepool {
+            NSBitmapImageRep *image = [[NSBitmapImageRep alloc] initWithCGImage:(__bridge CGImageRef)snapshot];
+            NSData *jpg = [image representationUsingType:NSBitmapImageFileTypeJPEG
+                properties:@{NSImageCompressionFactor:@0.68}];
+            NSString *packet = nil;
+            if (jpg && jpg.length<=1500000) {
+                NSDictionary *data = @{@"goal":goal, @"focus":focus, @"jpeg":[jpg base64EncodedStringWithOptions:0]};
+                NSData *json = [NSJSONSerialization dataWithJSONObject:data options:NSJSONWritingWithoutEscapingSlashes error:nil];
+                packet = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (token!=turnID || !working) return;
+                if (!packet || !sameTarget()) { abortTurn(@"画面已变或无法编码，请重试。"); return; }
+                timing("observation_to_request",capturedAt);
+                sentAt = uptime();
+                panel.send(Ask,packet.UTF8String);
+            });
+        }
+    });
+}
+
+static void checkFeedback(void) {
+    AirScreen *screen = panel.screen;
+    if (!working) return;
+    if (uptime()>=feedbackDeadline || !screen.active || screen.display!=turnDisplay) {
+        abortTurn(@"未观察到稳定的新画面，无法验证。");
+        return;
+    }
+    // Small focus/text updates can fall below the ordinary motion threshold.
+    // The model must still see and verify a distinct post-input JPEG.
+    BOOL changed = different(baseline,screen.last);
+    BOOL subtle = uptime()-actionAt>.12 && screen.last && ![screen.last isEqual:baseline];
+    if (screen.newest>afterStamp && (changed || subtle)) {
+        if (!candidate || different(candidate,screen.last)) {
+            candidate = screen.last;
+            settleAt = uptime()+.040;
+        } else if (uptime()>=settleAt) {
+            candidate = nil;
+            observeFrame(@"");
+            return;
+        }
+    } else candidate = nil;
+#if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
+    if (!screen.stream && !screen.busy) [screen sample];
+#endif
+    NSUInteger token = turnID;
+    double delay = candidate ? MIN(.016,MAX(.001,settleAt-uptime())) : .012;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+        if (token==turnID) checkFeedback();
+    });
+}
+static void didInput(BOOL sent) {
+    if (!working) return;
+    if (!sent) { abortTurn(@"没有执行 · 请检查辅助功能、输入监控、目标和焦点。"); return; }
+    if (airOutline.visible) {
+        NSUInteger token = lookupID;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,280*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            if (token==lookupID) { forgetTarget(); [panel place]; }
+        });
+    }
+    [panel caption:@"正在核对画面…"];
+    feedbackDeadline = uptime()+4;
+    checkFeedback();
+}
+
+static void launched(void *context, bool sent) {
+    NSUInteger token = (NSUInteger)context;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (token==turnID) didInput(sent);
+    });
+}
+
+void air_perform(const char *step) {
+    timing("request_to_action",sentAt);
+    NSString *line = [NSString stringWithUTF8String:step];
+    NSRange split = [line rangeOfString:@" "];
+    if (!working || !panel.voice.active || !sameTarget() || split.location==NSNotFound) {
+        abortTurn(@"目标窗口或画面已变化，未执行。"); return;
+    }
+    NSString *action = [line substringToIndex:split.location];
+    NSString *value = [line substringFromIndex:split.location+1];
+    if (![action isEqual:@"enter"]) clearTyped();
+    actionAt = uptime();
+    afterStamp = mach_absolute_time();
+    if ([action isEqual:@"trash"]) {
+        panel.trash = currentTrashTarget();
+        if (!panel.trash) { abortTurn(@"请在访达选中个人目录中一个可核对的普通文件。"); return; }
+        panel.trashExpiry = uptime()+15;
+        [panel caption:[NSString stringWithFormat:@"移到废纸篓？\n%@\n%@",panel.trash.url.path.stringByAbbreviatingWithTildeInPath,approvalKeys()]];
+        return;
+    }
+    if ([action isEqual:@"open"] && value.length==1 && [@"012345678" containsString:value]) {
+        air_open(value.intValue,NULL,(void *)turnID,launched); return;
+    }
+    if ([action isEqual:@"url"] && [value hasPrefix:@"https://"]) {
+        air_open(9,value.UTF8String,(void *)turnID,launched); return;
+    }
+    if ([action isEqual:@"find"]) {
+        invalidateTurn();
+        panel.send(AbortTask,NULL);
+        [panel.screen find:value];
+        return;
+    }
+    if ([action isEqual:@"click"] && permittedTitle(value)) {
+        [panel locate:value];
+        return;
+    }
+    if ([action isEqual:@"location"] && !value.length) { air_input(6,0); return; }
+    if ([action isEqual:@"enter"] && !value.length) { air_input(7,0); return; }
+    if ([action isEqual:@"type"] && value.length && value.length<=512) {
+        if (observedField) {
+            CGRect rect = buttonFrame(buttonFields((__bridge AXUIElementRef)observedField));
+            if (!CGRectIsEmpty(rect)) {
+                AirMatch *mark = AirMatch.new;
+                mark.rect = rect;
+                lookupID++;
+                pointTo(mark);
+                [panel place];
+            }
+        }
+        inputField = observedField;
+        insertText = value;
+        air_input(5,0); return;
+    }
+    if ([action isEqual:@"scroll"] && value.intValue && abs(value.intValue)<=5) {
+        air_input(1,value.intValue); return;
+    }
+    NSDictionary *keys = @{@"tab":@48,@"page_down":@121,@"page_up":@116,@"left":@123,@"right":@124,@"up":@126,@"down":@125};
+    if ([action isEqual:@"key"] && keys[value]) { air_input(2,[keys[value] intValue]); return; }
+    abortTurn(@"不支持或无法核对的动作，已取消。");
+}
