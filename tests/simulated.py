@@ -1,6 +1,7 @@
 """Browser fixture. No desktop driver, speech service or actual model."""
 from contextlib import contextmanager
 
+from airstep.desktop_pipe import serve
 from airstep.server import Server
 
 
@@ -24,9 +25,10 @@ def mock_arm(cancel, pin):
 
 
 if __name__ == "__main__":
-    with Server(model=FixtureModel(), auto=True) as app:
+    with Server(model=FixtureModel(), auto=True, tray=True) as app:
         app.session.executor = lambda *_: None
         app.session.arm = mock_arm
         app.info["drive"] = True
         print(f"http://{app.host}/#{app.secret}", flush=True)
-        app.serve_forever()
+        # stdin stands in for Rust so the browser test can interrupt over the real pipe.
+        serve(app)

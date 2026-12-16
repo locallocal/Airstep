@@ -129,7 +129,7 @@ function releaseMic() {
   clearTimeout(old?.timer);
 }
 
-async function stop(clear = false) {
+async function stop(clear = false, fromServer = false) {
   const id = ++generation;
   pending = null;
   busy = true;
@@ -147,7 +147,7 @@ async function stop(clear = false) {
   controls();
   state("正在停止…");
   try {
-    await api("stop", {clear}, true);
+    if (!fromServer) await api("stop", {clear}, true);
     if (generation === id) state(locked ? "已锁定。清空对话后可重新开始。" : clear ? "" : "已停止。");
   } catch {
     state("无法确认服务已停止。请勿按 F8，在终端用 Ctrl+C 退出。");
@@ -341,7 +341,7 @@ async function init() {
           const result = await api("control");
           if (result.stopId > info.stopId) {
             info.stopId = result.stopId;
-            await stop();
+            await stop(false, true);
           }
         } catch {
           clearInterval(timer);

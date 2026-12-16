@@ -4,6 +4,18 @@
 
 Airstep is a desktop assistant prototype for Windows, macOS, and Linux. A Python process serves the control panel on your computer. You can ask questions by text or voice, listen to replies, and review proposed actions. Airstep defaults to preview mode. Version 0.2.0 includes an optional native system tray and three locally built installer candidates. Installation has yet to be verified on each platform.
 
+## Rust desktop app (0.3.0-dev, experimental)
+
+By default, Airstep shows a single menu bar or system tray icon. Click it to expand a compact native panel for text input, previews, single-step confirmation, and stopping tasks. Collapsing the panel cancels the current task. Select “语音与屏幕…” (Voice and screen) to open the full panel in a browser. Rust manages the desktop process and interaction state. The local service still requires Python 3.9+. The 0.2.0 installers do not include this version.
+
+With Rust and the platform toolchain already available, run the following from the project root. Append `-- --show` to expand the panel on startup.
+
+```sh
+cargo run --manifest-path desktop/Cargo.toml --locked --offline
+```
+
+Only macOS ARM64 has been built and exercised, with partial workflow coverage. The Windows and Linux adapters have yet to be compiled or run on their target systems. See the [migration plan, requirements, and verification record](docs/rust-desktop.md) (in Chinese).
+
 ## Run from the project directory
 
 You need Python 3.9+ and a desktop browser. Python 3.12 is recommended. Preview mode requires no additional dependencies, system permissions, or API keys.
