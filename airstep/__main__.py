@@ -1,9 +1,12 @@
 import argparse
 import json
+import os
+import sys
 import webbrowser
 
 from .desktop import capabilities
 from .providers import LocalModel
+from .connections import CLI, CLOUD, connect
 from .server import Server
 from .session import Session
 
@@ -24,6 +27,8 @@ def main():
     parser.add_argument("--auto", action="store_true", help="确认后允许执行模型的导航计划并逐步验证")
     parser.add_argument("--desktop-pipe", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--tray", action="store_true", help="启用原生托盘")
+    parser.add_argument("--provider", choices=["local", *CLI, *CLOUD], default="local")
+    parser.add_argument("--allow-images", action="store_true", help="允许向指定模型发送共享截图及原生端全屏画面")
     parser.add_argument("--model-port", type=port)
     parser.add_argument("--model")
     parser.add_argument("--stt-port", type=port)
@@ -44,12 +49,22 @@ def main():
         return
     if args.drive and not (info["backend"] and info["pynput"]):
         parser.error("缺少 pynput 或无支持的桌面会话，请使用默认预演。")
-    if bool(args.model_port) != bool(args.model):
-        parser.error("请同时指定 --model-port 和 --model")
-    model = LocalModel(args.model_port, args.model) if args.model else None
+    if args.provider == "local":
+        if bool(args.model_port) != bool(args.model):
+            parser.error("请同时指定 --model-port 和 --model")
+        model = LocalModel(args.model_port, args.model) if args.model else None
+    else:
+        if args.model_port:
+            parser.error("只有本机 HTTP 服务可指定 --model-port")
+        try:
+            model = connect(args.provider, args.model or "", args.allow_images)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print("注意：开放问题交给", args.provider, "，共享画面" + ("也会发送。" if model.images else "不会发送。"),
+              file=sys.stderr)
     stt = (args.stt_port, args.stt_model) if args.stt_port else None
-    if args.auto and not (args.drive and model):
-        parser.error("--auto 需要 --drive、--model-port 和 --model")
+    if args.auto and not (args.drive and model and model.images):
+        parser.error("--auto 需要 --drive 和允许接收画面的视觉模型")
     with Server(args.port, model, stt, args.drive, args.auto, args.tray or args.desktop_pipe) as app:
         if args.desktop_pipe:
             from .desktop_pipe import serve

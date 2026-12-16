@@ -1,9 +1,11 @@
 """Stage a local Rust desktop build for the current OS. Never install or publish."""
+import os
 import argparse
 import platform
 import plistlib
 import shutil
 import tempfile
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,15 +19,21 @@ def stage(binary, output, system):
         data = app / "Contents/Resources"
         target = app / "Contents/MacOS/Airstep"
         target.parent.mkdir(parents=True, exist_ok=True)
-        info = dict(CFBundleName="Airstep", CFBundleIdentifier="local.airstep.rust.desktop",
-                    CFBundleVersion="0.3.0", CFBundleShortVersionString="0.3.0",
+        info = dict(CFBundleName="Airstep", CFBundleDisplayName="Airstep",
+                    CFBundleIconFile="Airstep.icns", CFBundleIdentifier="local.airstep.rust.desktop",
+                    CFBundleVersion="0.5.3", CFBundleShortVersionString="0.5.3",
                     CFBundleExecutable="Airstep", CFBundlePackageType="APPL",
+                    NSMicrophoneUsageDescription="启动后持续在本机听取语音指令，右键点菜单栏 A 或按 Control + Option + 句点关闭。",
+                    NSSpeechRecognitionUsageDescription="将语音实时转为本机指令，不保存录音。",
                     LSMinimumSystemVersion="12.0", LSUIElement=True, NSHighResolutionCapable=True)
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     else:
         app = data = output / "Airstep"
         target = data / ("Airstep.exe" if system == "Windows" else "airstep-desktop")
     (data / "airstep/web").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / "desktop/assets/Airstep.png", data / "Airstep.png")
+    if system == "Darwin":
+        shutil.copyfile(ROOT / "desktop/assets/Airstep.icns", data / "Airstep.icns")
     # Copy the service and full panel only. No environment, Python interpreter,
     # test logs, private configuration, local toolchain or legacy tray helpers.
     for source in [*(ROOT / "airstep").glob("*.py"), *(ROOT / "airstep/web").glob("*")]:
@@ -39,11 +47,24 @@ def stage(binary, output, system):
         new = Path(staging) / target.name
         shutil.copy2(binary, new)
         new.replace(target)
+    # Finder keys its app icon cache on the outer bundle as well as the
+    # resources. Replacing Contents alone can leave the old placeholder cached.
+    if system == "Darwin":
+        os.utime(app, None)
     return app
+
+
+def sign_local(app):
+    # Ad hoc seal only. No keychain identity and no notarization.
+    subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
     args = parser.parse_args()
-    print(stage(args.binary, ROOT / "build/desktop", platform.system()))
+    app = stage(args.binary, ROOT / "build/desktop", platform.system())
+    if platform.system() == "Darwin":
+        sign_local(app)
+    print(app)

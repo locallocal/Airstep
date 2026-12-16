@@ -2,8 +2,11 @@ use super::*;
 use std::ffi::{c_char, c_int, CStr, CString};
 
 extern "C" {
+    fn air_perform(step:*const c_char);
+    #[cfg(not(test))]
+    fn air_wake();
     fn air_run(callback: extern "C" fn(c_int, *const c_char));
-    fn air_render(mode: *const c_char, text: *const c_char, idle: bool, confirm: bool, locked: bool);
+    fn air_render(mode: *const c_char, text: *const c_char, idle: bool, locked: bool);
 }
 
 extern "C" fn action(code: c_int, input: *const c_char) {
@@ -13,7 +16,7 @@ extern "C" fn action(code: c_int, input: *const c_char) {
         1 if !input.is_null() => Some(Event::Ask(unsafe {
             CStr::from_ptr(input).to_string_lossy().into_owned()
         })),
-        2 => Some(Event::Confirm),
+        2 => Some(Event::Abort),
         3 => Some(Event::Full),
         4 => Some(Event::Stop),
         5 => Some(Event::Collapse),
@@ -31,11 +34,23 @@ pub fn render(mode: &str, text: &str, phase: Phase) {
     // air_render copies both strings synchronously on the AppKit main thread.
     unsafe {
         air_render(mode.as_ptr(), message.as_ptr(), phase == Phase::Idle,
-                   phase == Phase::Approval, phase == Phase::Locked);
+                   phase == Phase::Locked);
     }
 }
+
+pub fn perform(step:&str) {
+    if let Ok(value) = CString::new(step) { unsafe { air_perform(value.as_ptr()); } }
+}
+
+#[cfg(not(test))]
+pub fn wake() { unsafe { air_wake() } }
 
 pub fn run() -> io::Result<()> {
     unsafe { air_run(action) };
     Ok(())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn air_stop_phrase(input: *const c_char) -> bool {
+    !input.is_null() && CStr::from_ptr(input).to_str().is_ok_and(state::stop_phrase)
 }

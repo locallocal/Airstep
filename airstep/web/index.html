@@ -4,9 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="page-type" content="software"><meta name="site-kind" content="software">
-  <meta name="description" content="Airstep 桌面助手。用语音或文字提问，预演桌面操作。">
+  <meta name="description" content="Airstep 桌面助手。用语音或文字提问，控制桌面。">
   <title>Airstep · 桌面助手</title>
   <link rel="stylesheet" href="/style.css">
+  <script defer src="/screen.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -23,7 +24,7 @@
   <span id="mode">正在连接</span>
   <button id="stopAll"><svg><use href="#stop"/></svg>停止<kbd>Esc</kbd></button>
 </header>
-<main>
+<main hidden>
   <section class="workspace">
     <div class="row"><h1>对话</h1><button id="clear" class="plain">清空对话</button></div>
     <div id="thread">
@@ -42,34 +43,56 @@
       <p>请核对共享画面与目标一致。确认后 15 秒内切换到目标并移动鼠标，松开修饰键，按下再松开 F8。等待期间请保持静止。F8 也会传给前台应用，按 Esc 中断。</p>
       <button id="confirm">确认这一步</button><button id="cancel">取消</button>
     </div>
+    <div class="row" id="feedback"><span id="latency"></span><span id="countdown"></span></div>
     <div id="state" role="status"></div>
     <form>
       <button type="button" id="listen" title="开始或结束语音输入" aria-label="开始或结束语音输入" disabled><svg><use href="#mic"/></svg></button>
       <input id="text" maxlength="1000" aria-label="输入问题或桌面指令" placeholder="输入问题或桌面指令…" autocomplete="off" disabled>
       <button id="submit" title="发送" aria-label="发送" disabled><svg><use href="#send"/></svg></button>
     </form>
-    <small><svg><use href="#shield"/></svg><span id="notice">预演不会移动鼠标或输入文字</span></small>
+    <small><svg><use href="#shield"/></svg><span id="notice">未启用网页键鼠控制</span></small>
   </section>
   <aside>
     <section>
-      <h2><svg><use href="#monitor"/></svg>屏幕</h2>
+      <div class="row"><h2><svg><use href="#monitor"/></svg>屏幕</h2><span id="signal" hidden></span></div>
       <div id="preview"><span id="placeholder">未共享画面</span><video muted playsinline hidden></video></div>
       <button id="share" disabled>选择共享窗口</button>
-      <p id="screenInfo">每次提问时获取一帧。请避开敏感信息。</p>
+      <button id="read" hidden>读取画面文字</button>
+      <p id="screenInfo">本地检测画面变化，提问时取帧。请避开敏感信息。</p>
     </section>
     <section>
       <h2><svg><use href="#sound"/></svg>语音</h2>
-      <label class="row" for="voice">朗读回复<input type="checkbox" role="switch" id="voice"></label>
+      <label class="row" for="continuous">连续对话<input type="checkbox" role="switch" id="continuous"></label>
       <label class="row" for="lang">语言<select id="lang"><option value="zh-CN">普通话</option><option value="en-US">English</option></select></label>
       <p id="speechInfo"></p>
     </section>
-    <section id="environment"><div id="platform"></div><p id="provider"></p></section>
+    <section id="environment"><div id="platform"></div><p id="provider"></p><button id="configure" class="plain" disabled>模型与服务</button></section>
   </aside>
 </main>
-<dialog>
+<dialog id="permission">
   <h2>启用语音输入？</h2>
+  <p id="loopNotice" hidden>连续对话会在每次答复后重新打开麦克风。最多五轮。切换页面、停止或等待确认时结束。</p>
   <p id="consent"></p><p>识别结束后会自动提交这一句话。麦克风按钮可以结束录音，按 Esc 可丢弃。</p>
   <div class="row"><button id="decline">取消</button><button id="allow">继续</button></div>
+</dialog>
+<dialog id="settings">
+  <h2>模型与服务</h2>
+  <p>原生 Computer Use 将语音转写和整屏画面交给视觉模型，自动执行受限动作。云服务请用“助手”开头。搜索通过默认浏览器的地址栏完成。请避开敏感画面。</p>
+  <label for="providerKind" class="row">对话服务<select id="providerKind"></select></label>
+  <p id="destination"></p>
+  <fieldset><legend>对话与视觉</legend>
+    <input id="modelPort" type="number" min="1" max="65535" placeholder="端口" aria-label="对话服务端口">
+    <input id="modelName" maxlength="128" placeholder="模型名" aria-label="对话模型名">
+  </fieldset>
+  <label id="imagesRow" class="row" hidden>允许向此服务发送共享截图和原生端整屏画面<input type="checkbox" role="switch" id="allowImages"></label>
+  <label id="externalRow" class="row" hidden>本次会话允许外发问题和对话上下文，可能计费<input type="checkbox" id="externalConsent"></label>
+  <fieldset><legend>本机语音转写（可选）</legend>
+    <input id="sttPort" type="number" min="1" max="65535" placeholder="端口" aria-label="语音服务端口">
+    <input id="sttName" maxlength="128" placeholder="模型名" aria-label="语音模型名">
+  </fieldset>
+  <p>录音交给指定的本机转写服务，留空使用浏览器识别。服务可能联网。更改同时影响桌面和网页，清空上下文并停止共享，退出后失效。</p>
+  <p id="settingError" role="alert"></p>
+  <div class="row"><button id="dismiss">取消</button><button id="save">保存并清空</button></div>
 </dialog>
 </body>
 </html>

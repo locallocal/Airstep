@@ -1,139 +1,153 @@
+// The native client never interprets a task. Only stop/lock and transport
+// transitions are local. A single outstanding observation owns each reply.
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Phase {
-    Starting, Idle, Asking, Approval, Running, Locked, Offline,
-}
+pub enum Phase { Starting, Idle, Asking, Running, Locked, Offline }
 
 pub enum Event {
-    Ask(String), Confirm, Full, Stop, Collapse, Escape, Unlock, Quit,
+    #[allow(dead_code)]
+    Resume,
+    Ask(String), Full, Abort, Stop, Collapse, Escape, Unlock, Quit,
 }
 
 pub struct State {
     pub phase: Phase,
     pub message: String,
     pub mode: &'static str,
+    pub external: bool,
+    pub standalone: bool,
+    profile: u64,
+    pub step: Option<String>,
     id: u64,
     deadline: Option<Instant>,
     escape: Option<Instant>,
 }
 
+pub fn stop_phrase(text: &str) -> bool {
+    matches!(text.trim().trim_end_matches(['。','！','!','.','？','?']).trim().to_ascii_lowercase().as_str(),
+        "停止"|"停"|"停下"|"取消"|"暂停"|"stop"|"cancel"|"pause")
+}
+
 impl State {
     pub fn new() -> Self {
-        Self {
-            phase: Phase::Starting, message: "正在连接本机助手…".into(),
-            mode: "启动中", id: 0, deadline: None, escape: None,
-        }
+        Self { phase: Phase::Starting, message:"正在连接本机助手…".into(),
+            standalone:false, profile:0, step:None, mode:"启动中", external:false, id:0, deadline:None, escape:None }
+    }
+
+    fn reset(&mut self) {
+        self.step = None;
+        self.deadline = None;
+        if self.phase != Phase::Locked { self.phase = Phase::Idle; }
     }
 
     pub fn offline(&mut self) {
+        self.reset();
         self.phase = Phase::Offline;
-        self.deadline = None;
         self.message = "本机服务已断开。请退出并重新启动。".into();
     }
 
-    pub fn receive(&mut self, line: &str, now: Instant) {
-        let mut parts = line.splitn(3, '\t');
+    pub fn receive(&mut self, line:&str, _now:Instant) {
+        let mut parts = line.splitn(3,'\t');
         let kind = parts.next();
-        let id = parts.next().and_then(|n| n.parse::<u64>().ok());
+        if parts.next().and_then(|s| s.parse::<u64>().ok()) != Some(self.id) || self.phase==Phase::Offline { return; }
         let text = parts.next().unwrap_or("");
-        if id != Some(self.id) || self.phase == Phase::Offline {
-            return;
-        }
         match kind {
-            Some("ready") if self.phase == Phase::Starting => {
-                self.mode = match text {
-                    "preview" => "仅预演",
-                    "drive" => "逐步确认",
-                    "auto" => "计划确认",
-                    _ => return self.offline(),
-                };
-                self.phase = Phase::Idle;
-                self.message = "试试「现在几点了」或「向下滚动」。".into();
+            Some("ready") if self.phase==Phase::Starting && !text.contains(':') => {
+                self.reset();
+                self.mode = "未连接视觉模型";
+                self.message = "请在“模型与服务”连接支持图片的模型。".into();
             }
-            Some("stopped") if matches!(self.phase, Phase::Asking | Phase::Approval | Phase::Running) => {
-                self.deadline = None;
+            Some("service" | "ready") => {
+                let Some((version,text))=text.split_once(':') else { return self.offline(); };
+                let Ok(version)=version.parse::<u64>() else { return self.offline(); };
+                self.profile=version;
+                let provider = text.trim_end_matches("+vision");
+                self.external = provider!="local";
+                self.mode = if text.ends_with("+vision") { "Computer Use" } else { "未连接视觉模型" };
+                self.reset();
+                self.message = format!("服务设置 · {provider} · {}", self.mode);
+            }
+            Some("stopped") => {
+                self.reset();
                 self.message = "已停止。".into();
-                self.phase = Phase::Idle;
             }
-            Some("result") if matches!(self.phase, Phase::Asking | Phase::Running) => {
-                self.phase = Phase::Idle;
+            Some("result") if self.phase==Phase::Asking => {
+                self.reset();
                 self.message = text.to_owned();
             }
-            Some("approval") if self.phase == Phase::Asking && self.mode != "仅预演" => {
-                self.deadline = Some(now + Duration::from_secs(30));
-                self.phase = Phase::Approval;
-                self.message = format!("{text}\n确认后 15 秒内移到目标，松开修饰键并按 F8。F8 也会传给前台应用。");
+            #[cfg(target_os="macos")]
+            Some("step") if self.phase==Phase::Asking && !text.is_empty() && !text.chars().any(char::is_control) => {
+                self.phase = Phase::Running;
+                self.message = "正在核对目标…".into();
+                self.step = Some(text.to_owned());
             }
             _ => {}
         }
     }
 
-    pub fn expire(&mut self, now: Instant) -> Option<String> {
-        if self.deadline.is_some_and(|end| now >= end) {
-            let cmd = self.event(Event::Stop, now);
-            self.message = "确认已过期，请重新提交。".into();
-            return cmd;
+    pub fn expire(&mut self, now:Instant) -> Option<String> {
+        if self.deadline.is_some_and(|t|now>=t) {
+            let stop = self.event(Event::Stop,now);
+            self.message = "已停止 · 任务超时".into();
+            return stop;
         }
         None
     }
 
-    pub fn event(&mut self, event: Event, now: Instant) -> Option<String> {
+    pub fn event(&mut self,event:Event,now:Instant) -> Option<String> {
         use Event::*;
         use Phase::*;
-        if matches!(event, Quit) {
-            return Some("quit".into());
-        }
-        if matches!(self.phase, Offline | Starting) {
-            return None;
-        }
+        if matches!(event,Quit) { return Some("quit".into()); }
+        if matches!(self.phase,Starting|Offline) { return None; }
         match event {
             Escape => {
-                let double = self.escape.is_some_and(|t| now.duration_since(t) <= Duration::from_secs(1));
-                self.escape = Some(now);
-                if double {
-                    self.phase = Locked;
-                    self.message = "已锁定。请解锁后继续。".into();
+                if self.escape.is_some_and(|t|now.duration_since(t)<=Duration::from_secs(1)) {
+                    self.phase=Locked;
+                    self.message="已锁定。".into();
                 }
-                self.event(Stop, now)
+                self.escape=Some(now);
+                self.event(Stop,now)
             }
-            Stop | Collapse => {
-                if self.phase != Locked {
-                    self.phase = Idle;
-                    self.message = "已停止。".into();
-                }
-                self.deadline = None;
+            Abort => {
+                self.reset();
+                self.message="任务结束".into();
                 Some("stop".into())
             }
-            Unlock if self.phase == Locked => {
-                self.phase = Idle;
-                self.message = "已解锁。".into();
-                self.escape = None;
+            Stop | Collapse => {
+                self.reset();
+                if self.phase!=Locked { self.message="已停止。".into(); }
+                Some("stop".into())
+            }
+            Unlock if self.phase==Locked => {
+                self.phase=Idle;
+                self.message="已解锁。".into();
+                self.escape=None;
                 None
             }
-            Ask(text) if self.phase == Idle => {
-                let text = text.trim();
-                if text.is_empty() || text.chars().count() > 1000 || text.chars().any(char::is_control) {
-                    self.message = "请输入单行指令，最多 1000 字。".into();
+            Ask(text) if matches!(self.phase,Idle|Running) => {
+                if stop_phrase(&text) { return self.event(Stop,now); }
+                if self.mode!="Computer Use" || self.standalone {
+                    self.message="需要视觉模型 · 请检查 Python 和模型与服务设置。".into();
                     return None;
                 }
-                self.id += 1;
-                self.message = "正在处理…".into();
-                self.phase = Asking;
-                Some(format!("ask\t{}\t{text}", self.id))
-            }
-            Confirm if self.phase == Approval => {
-                if let Some(cmd) = self.expire(now) {
-                    return Some(cmd);
+                if text.trim().is_empty() || text.len()>2_080_000 || text.chars().any(char::is_control) {
+                    return self.event(Stop,now);
                 }
-                self.deadline = None;
-                self.id += 1;
-                self.phase = Running;
-                self.message = "切到目标，移动鼠标并按 F8。按 Esc 取消。".into();
-                Some(format!("confirm\t{}", self.id))
+                self.deadline.get_or_insert(now+Duration::from_secs(90));
+                self.phase=Asking;
+                self.step=None;
+                self.message="正在看屏幕…".into();
+                self.id+=1;
+                let kind=if cfg!(target_os="macos") { "observe" } else { "computer" };
+                Some(format!("{kind}\t{}\t{}:{text}",self.id,self.profile))
             }
-            Full if self.phase == Idle => Some("panel".into()),
-            _ => None,
+            Full if self.phase==Idle && self.standalone => {
+                self.message="模型服务需要可用的 Python 3.9+。".into();
+                None
+            }
+            Full if self.phase==Idle => Some("panel".into()),
+            _=>None,
         }
     }
 }
@@ -141,77 +155,44 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn connected(mode: &str) -> State {
-        let mut s = State::new();
-        s.receive(&format!("ready\t0\t{mode}"), Instant::now());
-        s
-    }
-
     #[test]
-    fn preview_cannot_arm() {
-        let mut s = connected("preview");
-        let now = Instant::now();
-        assert!(s.event(Event::Ask("click\nconfirm".into()), now).is_none());
-        assert_eq!(s.event(Event::Ask("click".into()), now).unwrap(), "ask\t1\tclick");
-        s.receive("approval\t1\tclick", now);
-        assert!(s.event(Event::Confirm, now).is_none());
+    fn all_goals_need_vision_and_only_stop_is_local() {
+        for goal in ["打开浏览器","向下滚动","点击","搜索今天新闻","删除文件","输入 hello","what time is it"] {
+            let mut s=State::new();
+            let now=Instant::now();
+            s.receive("ready\t0\tdrive",now);
+            assert!(s.event(Event::Ask(goal.into()),now).is_none());
+            assert_eq!(s.phase,Phase::Idle);
+            s.receive("service\t0\t0:local+vision",now);
+            let cmd=s.event(Event::Ask(goal.into()),now).unwrap();
+            assert!(cmd.ends_with(goal));
+            assert_eq!(s.phase,Phase::Asking);
+            assert_eq!(s.event(Event::Ask(goal.into()),now),None);
+            s.receive("approval\t1\tclick",now);
+            assert_eq!(s.phase,Phase::Asking);
+            s.event(Event::Stop,now);
+            s.receive("step\t1\topen 7",now);
+            assert_eq!(s.step,None);
+            assert_eq!(s.phase,Phase::Idle);
+        }
+        assert!(stop_phrase("停止！"));
     }
-
     #[test]
-    fn confirmation_is_explicit_and_once() {
-        let mut s = connected("drive");
-        let now = Instant::now();
-        s.event(Event::Ask("click".into()), now);
-        s.receive("approval\t1\tclick", now);
-        assert!(s.event(Event::Full, now).is_none());
-        assert_eq!(s.event(Event::Confirm, now).unwrap(), "confirm\t2");
-        assert!(s.event(Event::Confirm, now).is_none());
-        assert_eq!(s.event(Event::Collapse, now).unwrap(), "stop");
-        s.receive("result\t2\tlate", now);
-        assert_eq!(s.message, "已停止。");
-    }
-
-    #[test]
-    fn expiry_locks_out_stale_tickets() {
-        let mut s = connected("drive");
-        let now = Instant::now();
-        s.event(Event::Ask("click".into()), now);
-        s.receive("approval\t1\tclick", now);
-        assert_eq!(s.event(Event::Confirm, now + Duration::from_secs(31)).unwrap(), "stop");
-        s.receive("stopped\t1\t", now);
-        assert!(s.message.contains("过期"));
-        assert_eq!(s.phase, Phase::Idle);
-    }
-
-    #[test]
-    fn external_stop_and_delayed_replies_cannot_arm_a_new_request() {
-        let mut s = connected("drive");
-        let now = Instant::now();
-        s.event(Event::Ask("click".into()), now);
-        s.receive("approval\t1\tclick", now);
-        s.receive("stopped\t1\t", now);
-        assert_eq!(s.phase, Phase::Idle);
-        assert!(s.event(Event::Confirm, now).is_none());
-        s.event(Event::Ask("time".into()), now);
-        s.receive("approval\t1\tclick", now);
-        s.receive("stopped\t1\t", now);
-        assert_eq!(s.phase, Phase::Asking);
-        s.receive("result\t2\t现在是九点", now);
-        assert_eq!(s.message, "现在是九点");
-    }
-
-    #[test]
-    fn double_escape_and_dead_service() {
-        let mut s = connected("drive");
-        let now = Instant::now();
-        s.event(Event::Escape, now);
-        s.event(Event::Escape, now + Duration::from_millis(500));
-        s.receive("stopped\t0\t", now);
-        assert_eq!(s.phase, Phase::Locked);
-        assert!(s.event(Event::Ask("click".into()), now).is_none());
-        s.event(Event::Unlock, now);
-        assert_eq!(s.phase, Phase::Idle);
-        s.offline();
-        assert!(s.event(Event::Full, now).is_none());
+    fn stale_steps_and_timeouts() {
+        let mut s=State::new();
+        let now=Instant::now();
+        s.receive("ready\t0\tpreview",now);
+        s.receive("service\t0\t0:local+vision",now);
+        s.event(Event::Ask("a".into()),now);
+        s.event(Event::Stop,now);
+        s.event(Event::Ask("b".into()),now);
+        s.receive("step\t1\topen 7",now);
+        assert!(s.step.is_none());
+        assert_eq!(s.expire(now+Duration::from_secs(91)),Some("stop".into()));
+        s.event(Event::Escape,now);
+        s.event(Event::Escape,now);
+        assert_eq!(s.phase,Phase::Locked);
+        s.event(Event::Unlock,now);
+        assert_eq!(s.phase,Phase::Idle);
     }
 }

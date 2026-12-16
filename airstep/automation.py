@@ -20,7 +20,8 @@ class Approval:
 def frame_key(frame):
     if not frame:
         return {}
-    return {k: frame[k] for k in ("source", "width", "height", "digest", "thumbnail")}
+    keys = ("source", "width", "height", "digest", "thumbnail", "sequence")
+    return {k: frame[k] for k in keys if k in frame}
 
 
 def same_scene(first, second):
@@ -28,7 +29,16 @@ def same_scene(first, second):
         return True
     a, b = first["thumbnail"], second["thumbnail"]
     # Permit small cursor/decoration differences, never a missing signature.
-    return bool(a and b and sum(abs(x-y) > 20 for x, y in zip(a, b)) <= len(a) // 50)
+    if not a or len(a) != len(b):
+        return False
+    channels = 3 if len(a) == 64*36*3 else 1
+    changed = 0
+    for i in range(0, len(a), channels):
+        if any(abs(a[i+k] - b[i+k]) > 20 for k in range(channels)):
+            changed += 1
+            if changed > len(a) // channels // 50:
+                return False
+    return True
 
 
 def eligible(actions, reply, frame):
@@ -47,6 +57,9 @@ class Run:
         self.status = "请移到目标窗口，按 F8 确认。"
         self.results = []
         self.sent = 0
+        self.sequence = approval.baseline.get("sequence", 0)
+        self.trace = []
+        self.after_input = False
         self.deadline = time.monotonic() + 150
 
     def poll(self, ticket, request=None, frame=None):
@@ -56,10 +69,16 @@ class Run:
             if request is not None:
                 if not self.request or request != self.request or not frame or self.cancel.is_set():
                     raise ValueError("无效或重复的画面。")
+                if self.sequence and "sequence" not in frame:
+                    raise ValueError("缺少共享画面序号。")
+                if "sequence" in frame:
+                    if frame["sequence"] <= self.sequence:
+                        raise ValueError("检测到过期的共享画面。")
+                    self.sequence = frame["sequence"]
                 self.sample = frame
                 self.request = None
                 self.ready.set()
-            return {"request": self.request, "status": self.status, "results": self.results.copy()}
+            return {"request": self.request, "afterInput": self.after_input, "status": self.status, "results": self.results.copy()}
 
     def check(self):
         if self.cancel.is_set() or time.monotonic() > self.deadline:
@@ -84,7 +103,7 @@ class Run:
         return frame
 
     def verify(self, model, action, before, after, final):
-        # Stop releases native listeners even while a loopback response is pending.
+        # Stop releases native listeners even while a model response is pending.
         finished = threading.Event()
         outcome = []
 
@@ -110,21 +129,30 @@ class Run:
         for i, action in enumerate(self.approval.actions, 1):
             self.check()
             label = f"第 {i} 步 · {action.describe()}"
+            started = time.monotonic()
+            self.after_input = False
             before = self.capture(label + " · 核对目标")
             if not same_scene(baseline, before):
                 raise ValueError("画面与计划不符，需重新规划。")
             self.check()
+            checked = time.monotonic()
             send(action)
             self.sent += 1
-            if self.cancel.wait(.45):
-                self.check()
+            dispatched = time.monotonic()
+            self.after_input = True
             after = self.capture(label + " · 获取结果")
+            observed = time.monotonic()
+            timing = {"step": i, "precheckMs": round(1000*(checked-started), 1),
+                      "dispatchMs": round(1000*(dispatched-checked), 1),
+                      "feedbackMs": round(1000*(observed-dispatched), 1)}
+            self.trace.append(timing)
             if after["digest"] == before["digest"]:
                 raise ValueError("画面没有变化，无法验证。")
             self.status = label + " · 视觉验证中"
             if model is None:
-                return {"reply": "画面发生变化。未连接视觉模型，无法判断是否成功。"}
+                return {"trace": self.trace, "reply": "画面发生变化。未连接视觉模型，无法判断是否成功。"}
             evidence = self.verify(model, action, before, after, i == len(self.approval.actions))
+            timing["verifyMs"] = round(1000*(time.monotonic()-observed), 1)
             self.results.append(f"{label} · {evidence}")
             baseline = frame_key(after)
-        return {"reply": f"视觉模型确认了 {self.sent} 步的结果。", "results": self.results.copy()}
+        return {"trace": self.trace, "reply": f"视觉模型确认了 {self.sent} 步的结果。", "results": self.results.copy()}

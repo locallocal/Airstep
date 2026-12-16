@@ -6,6 +6,8 @@ import time
 
 from .automation import Approval, Run, eligible, frame_key
 from .desktop import armed
+from .vision import guide
+from .connections import CommandModel
 from .planning import STOP, normalize, plan
 
 
@@ -28,9 +30,12 @@ def read_frame(frame):
     if not isinstance(source, str) or len(source) > 128 or not isinstance(thumb, str):
         raise ValueError("画面来源无效。")
     thumbnail = base64.b64decode(thumb, validate=True)
-    if thumbnail and len(thumbnail) != 64 * 36:
+    if thumbnail and len(thumbnail) not in (64 * 36, 64 * 36 * 3):
         raise ValueError("缩略图无效。")
-    return {"source": source, "thumbnail": thumbnail, "url": url, "width": frame["width"], "height": frame["height"],
+    seq = frame.get("sequence")
+    if "sequence" in frame and (type(seq) is not int or not 0 < seq < 2**53):
+        raise ValueError("无效的画面序号。")
+    return {**({"sequence": seq} if seq else {}), "source": source, "thumbnail": thumbnail, "url": url, "width": frame["width"], "height": frame["height"],
             "digest": hashlib.sha256(data).hexdigest(), "received": time.time()}
 
 
@@ -39,6 +44,8 @@ class Session:
         self.auto = auto
         self.arm = arm
         self.run = None
+        self.reader = None
+        self.last_scroll = None
         self.model = model
         self.executor = executor
         self.lock = threading.Lock()
@@ -52,6 +59,9 @@ class Session:
         with self.lock:
             self.generation += 1
             self.pending = None
+            self.last_scroll = None
+            if isinstance(self.model, CommandModel):
+                self.model.cancel()
             if self.active:
                 self.active.set()
             if clear:
@@ -73,16 +83,33 @@ class Session:
             generation = self.generation
             self.pending = None
             history = self.history.copy()
+            model = self.model
+            previous, self.last_scroll = self.last_scroll, None
+        started = time.monotonic()
         frame = read_frame(frame)
-        reply, actions, source = plan(text.strip(), frame, history, self.model)
+        guidance = guide(text.strip(), frame, self.reader) if self.reader else None
+        if not guidance:
+            if normalize(text) in {"再来一次", "再滚一次", "again", "再多一点", "a little more"}:
+                if not previous or time.monotonic() > previous[1]:
+                    raise ValueError("请先说明滚动方向。")
+                amount = previous[0]
+                if normalize(text) in {"再多一点", "a little more"}:
+                    amount = 1 if amount > 0 else -1
+                text = f"scroll {amount}"
+            reply, actions, source = plan(text.strip(), frame, history, model)
+        elapsed = round((time.monotonic() - started) * 1000, 1)
         with self.lock:
             if generation != self.generation:
                 raise ValueError("该计划已取消。")
-            result = {"source": source, "steps": [a.describe() for a in actions]}
+            if guidance:
+                return dict(guidance, planMs=elapsed)
+            if source == "direct" and len(actions) == 1 and actions[0].verb == "scroll":
+                self.last_scroll = int(actions[0].arg), time.monotonic() + 45
+            result = {"planMs": elapsed, "source": source, "steps": [a.describe() for a in actions]}
             if frame:
                 result["changed"] = frame["digest"] != self.digest
                 self.digest = frame["digest"]
-            automatic = bool(self.auto and self.model and source == "model" and actions
+            automatic = bool(self.auto and self.model and getattr(self.model, "images", True) and source == "model" and actions
                              and eligible(actions, reply, frame))
             direct = source == "direct" and len(actions) == 1 and actions[0].drivable
             if self.executor and (direct or automatic):
@@ -94,9 +121,9 @@ class Session:
                 result["ticket"] = token
                 reply = "等待确认，尚未执行。" + reply
             elif actions:
-                reply = "仅预演，未执行。" + (reply or f"共 {len(actions)} 步。")
+                reply = "未执行。当前不允许此操作。" + (reply or f"共 {len(actions)} 步。")
             if actions:
-                result["spoken"] = reply + "，然后".join(a.spoken() for a in actions) + "。"
+                result["summary"] = reply + "，然后".join(a.summary() for a in actions) + "。"
             if source == "model":
                 self.history.extend([{"role": "user", "content": text},
                                      {"role": "assistant", "content": reply}])
@@ -122,7 +149,8 @@ class Session:
         try:
             if run:
                 with self.arm(cancel, pin=True) as send:
-                    return run.execute(send, self.model)
+                    verifier = self.model if getattr(self.model, "images", True) else None
+                    return run.execute(send, verifier)
             self.executor(saved.actions[0], cancel)
             return {"reply": "已发出输入事件，请核实窗口中的结果。"}
         except ValueError as exc:

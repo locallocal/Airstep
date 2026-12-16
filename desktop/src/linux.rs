@@ -1,6 +1,6 @@
 // GTK 3 and AppIndicator. Link to runtime sonames, no generated bindings or crate downloads.
 use super::*;
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_void, CString};
 use std::ptr::null_mut;
 type P = *mut c_void;
 type S = *const c_char;
@@ -12,6 +12,7 @@ extern "C" {
     fn gtk_main();
     fn gtk_main_quit();
     fn gtk_window_new(kind: I) -> P;
+    fn gtk_window_set_icon_from_file(window: P, icon: S, error: P) -> I;
     fn gtk_window_set_title(window: P, title: S);
     fn gtk_window_set_position(window: P, position: I);
     fn gtk_window_set_resizable(window: P, resizable: I);
@@ -27,16 +28,9 @@ extern "C" {
     fn gtk_label_set_line_wrap_mode(label: P, mode: I);
     fn gtk_label_set_max_width_chars(label: P, count: I);
     fn gtk_label_set_xalign(label: P, x: f32);
-    fn gtk_entry_new() -> P;
-    fn gtk_entry_set_placeholder_text(entry: P, text: S);
-    fn gtk_entry_get_text(entry: P) -> S;
-    fn gtk_entry_set_text(entry: P, text: S);
-    fn gtk_button_new_with_label(label: S) -> P;
-    fn gtk_widget_set_sensitive(widget: P, enabled: I);
     fn gtk_widget_set_visible(widget: P, visible: I);
     fn gtk_widget_get_visible(widget: P) -> I;
     fn gtk_widget_show_all(widget: P);
-    fn gtk_widget_grab_focus(widget: P);
     fn gtk_widget_set_size_request(widget: P, w: I, h: I);
     fn gtk_scrolled_window_new(h: P, v: P) -> P;
     fn gtk_menu_new() -> P;
@@ -52,7 +46,9 @@ extern "C" { fn gdk_event_get_keyval(event: P, value: *mut u32) -> I; }
 #[link(name = "libgobject-2.0.so.0", kind = "dylib", modifiers = "+verbatim")]
 extern "C" { fn g_signal_connect_data(widget: P, signal: S, callback: P, data: P, destroy: P, flags: I) -> usize; }
 #[link(name = "libglib-2.0.so.0", kind = "dylib", modifiers = "+verbatim")]
-extern "C" { fn g_timeout_add(ms: u32, f: extern "C" fn(P) -> I, data: P) -> u32; }
+extern "C" {
+    fn g_idle_add(f: extern "C" fn(P) -> I, data: P) -> u32;
+    fn g_timeout_add(ms: u32, f: extern "C" fn(P) -> I, data: P) -> u32; }
 #[link(name = "dl")]
 extern "C" {
     fn dlopen(file: S, flags: I) -> P;
@@ -63,11 +59,6 @@ extern "C" {
 static mut WINDOW: P = null_mut();
 static mut MODE: P = null_mut();
 static mut TEXT: P = null_mut();
-static mut ENTRY: P = null_mut();
-static mut SUBMIT: P = null_mut();
-static mut APPROVE: P = null_mut();
-static mut FULL: P = null_mut();
-static mut UNLOCK: P = null_mut();
 
 fn c(value: &str) -> CString { CString::new(value.replace('\0', " ")).unwrap() }
 
@@ -75,28 +66,26 @@ unsafe fn connect(widget: P, signal: &str, handler: P, data: P) {
     g_signal_connect_data(widget, c(signal).as_ptr(), handler, data, null_mut(), 0);
 }
 
-pub fn render(mode: &str, text: &str, phase: Phase) {
+pub fn render(mode: &str, text: &str, _phase: Phase) {
     unsafe {
         gtk_label_set_text(MODE, c(&format!("Airstep    ·    {mode}")).as_ptr());
         gtk_label_set_text(TEXT, c(text).as_ptr());
-        for widget in [ENTRY, SUBMIT, FULL] {
-            gtk_widget_set_sensitive(widget, (phase == Phase::Idle) as I);
-        }
-        gtk_widget_set_visible(APPROVE, (phase == Phase::Approval) as I);
-        gtk_widget_set_visible(UNLOCK, (phase == Phase::Locked) as I);
+
     }
 }
 
+pub fn wake() {
+    extern "C" fn receive(_: P) -> I {
+        if unsafe { !TEXT.is_null() } { dispatch(None); }
+        0
+    }
+    unsafe { g_idle_add(receive, null_mut()); }
+}
 extern "C" fn timer(_: P) -> I { dispatch(None); 1 }
 
 unsafe extern "C" fn clicked(_: P, action: P) {
     match action as usize {
-        1 => {
-            let text = CStr::from_ptr(gtk_entry_get_text(ENTRY)).to_string_lossy().into_owned();
-            dispatch(Some(Event::Ask(text)));
-            gtk_entry_set_text(ENTRY, c("").as_ptr());
-        }
-        2 => dispatch(Some(Event::Confirm)),
+        2 => dispatch(Some(Event::Resume)),
         3 => { dispatch(Some(Event::Full)); gtk_widget_set_visible(WINDOW, 0); }
         4 => dispatch(Some(Event::Stop)),
         5 => { dispatch(Some(Event::Collapse)); gtk_widget_set_visible(WINDOW, 0); }
@@ -107,7 +96,6 @@ unsafe extern "C" fn clicked(_: P, action: P) {
                 clicked(null_mut(), 5usize as P);
             } else {
                 gtk_window_present(WINDOW);
-                gtk_widget_grab_focus(ENTRY);
             }
         }
         _ => {}
@@ -121,8 +109,13 @@ unsafe extern "C" fn close(_: P, _: P, _: P) -> I {
 
 unsafe extern "C" fn key(_: P, event: P, _: P) -> I {
     let mut value = 0;
-    if gdk_event_get_keyval(event, &mut value) != 0 && value == 0xff1b {
-        dispatch(Some(Event::Escape));
+    if gdk_event_get_keyval(event, &mut value) != 0 {
+        match value {
+            0xff1b => dispatch(Some(Event::Escape)),
+            0xffc6 => dispatch(Some(Event::Resume)),
+            0xffc7 => dispatch(Some(Event::Unlock)),
+            _ => return 0,
+        }
         return 1;
     }
     0
@@ -156,19 +149,18 @@ unsafe fn pack(parent: P, child: P, expand: bool) {
     gtk_box_pack_start(parent, child, expand as I, 1, 0);
 }
 
-unsafe fn button(row: P, text: &str, id: usize) -> P {
-    let widget = gtk_button_new_with_label(c(text).as_ptr());
-    connect(widget, "clicked", clicked as P, id as P);
-    pack(row, widget, false);
-    widget
-}
-
 pub fn run() -> io::Result<()> {
     unsafe {
         if gtk_init_check(null_mut(), null_mut()) == 0 {
             return Err(io::Error::other("无法连接 GTK 图形会话"));
         }
         WINDOW = gtk_window_new(0);
+        let base = root()?;
+        let logo = if base.join("Airstep.png").is_file() {
+            base.join("Airstep.png")
+        } else { base.join("desktop/assets/Airstep.png") };
+        let icon = c(&logo.to_string_lossy());
+        gtk_window_set_icon_from_file(WINDOW, icon.as_ptr(), null_mut());
         gtk_window_set_title(WINDOW, c("Airstep").as_ptr());
         gtk_window_set_position(WINDOW, 2);
         gtk_window_set_resizable(WINDOW, 0);
@@ -183,8 +175,6 @@ pub fn run() -> io::Result<()> {
         MODE = gtk_label_new(c("Airstep").as_ptr());
         gtk_label_set_xalign(MODE, 0.0);
         pack(head, MODE, true);
-        button(head, "停止", 4);
-        button(head, "收起", 5);
         let scroll = gtk_scrolled_window_new(null_mut(), null_mut());
         gtk_widget_set_size_request(scroll, 365, 84);
         TEXT = gtk_label_new(c("").as_ptr());
@@ -194,29 +184,16 @@ pub fn run() -> io::Result<()> {
         gtk_label_set_xalign(TEXT, 0.0);
         gtk_container_add(scroll, TEXT);
         pack(body, scroll, true);
-        let edit = gtk_box_new(0, 8);
-        pack(body, edit, false);
-        ENTRY = gtk_entry_new();
-        gtk_entry_set_placeholder_text(ENTRY, c("输入问题或桌面指令").as_ptr());
-        connect(ENTRY, "activate", clicked as P, 1usize as P);
-        pack(edit, ENTRY, true);
-        SUBMIT = button(edit, "发送", 1);
-        let actions = gtk_box_new(0, 8);
-        pack(body, actions, false);
-        FULL = button(actions, "语音与屏幕…", 3);
-        APPROVE = button(actions, "确认这一步", 2);
-        UNLOCK = button(actions, "解除锁定", 7);
-        button(actions, "退出", 8);
+        pack(body,gtk_label_new(c("F9 恢复监听 · Esc 停止 · F10 解锁").as_ptr()),false);
         gtk_widget_show_all(body);
         render("启动中", "正在连接本机助手…", Phase::Starting);
         let menu = gtk_menu_new();
-        for (title, id) in [("展开或收起 Airstep", 9usize), ("停止任务", 4), ("退出", 8)] {
+        for (title, id) in [("展开或收起 Airstep", 9usize), ("模型与服务…", 3), ("停止任务", 4), ("恢复监听", 2), ("退出", 8)] {
             let item = gtk_menu_item_new_with_label(c(title).as_ptr());
             connect(item, "activate", clicked as P, id as P);
             gtk_menu_shell_append(menu, item);
         }
         gtk_widget_show_all(menu);
-        let icon = c(&root()?.join("desktop/airstep.svg").to_string_lossy());
         if !indicator(menu, icon.as_ptr()) {
             if env::var_os("WAYLAND_DISPLAY").is_some() {
                 return Err(io::Error::other("需要可用的 AppIndicator 和桌面托盘宿主"));
@@ -226,7 +203,7 @@ pub fn run() -> io::Result<()> {
             connect(item, "activate", clicked as P, 9usize as P);
             connect(item, "popup-menu", popup as P, menu);
         }
-        g_timeout_add(80, timer, null_mut());
+        g_timeout_add(25, timer, null_mut());
         if env::args().any(|s| s == "--show") {
             clicked(null_mut(), 9usize as P);
         }

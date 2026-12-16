@@ -6,18 +6,21 @@ use std::ptr::{null, null_mut};
 
 type Handle = *mut c_void;
 const TRAY: u32 = 0x8001;
+const WAKE: u32 = 0x8002;
+static RECEIVER: std::sync::atomic::AtomicPtr<c_void> = std::sync::atomic::AtomicPtr::new(null_mut());
+pub fn wake() {
+    let hwnd = RECEIVER.load(std::sync::atomic::Ordering::Acquire);
+    if !hwnd.is_null() { unsafe { PostMessageW(hwnd, WAKE, 0, 0); } }
+}
 const PERIOD: u32 = 0x0113;
 const COMMAND: u32 = 0x0111;
 const CLOSE: u32 = 0x0010;
 const DESTROY: u32 = 2;
-const SEND: usize = 101;
-const CONFIRM: usize = 102;
 const FULL: usize = 103;
 const STOP: usize = 104;
 const HIDE: usize = 105;
 const UNLOCK: usize = 106;
 const QUIT: usize = 107;
-const INPUT: usize = 108;
 const OUTPUT: usize = 109;
 const MODE: usize = 110;
 
@@ -61,21 +64,21 @@ extern "system" {
     fn GetMessageW(msg: *mut Message, hwnd: Handle, min: u32, max: u32) -> i32;
     fn TranslateMessage(msg: *const Message) -> i32;
     fn DispatchMessageW(msg: *const Message) -> isize;
+    fn PostMessageW(hwnd: Handle, msg:u32, w:usize, l:isize) -> i32;
     fn PostQuitMessage(code: i32);
     fn DestroyWindow(hwnd: Handle) -> i32;
     fn GetDlgItem(hwnd: Handle, id: i32) -> Handle;
-    fn EnableWindow(hwnd: Handle, on: i32) -> i32;
     fn IsWindowVisible(hwnd: Handle) -> i32;
     fn SetWindowTextW(hwnd: Handle, text: *const u16) -> i32;
-    fn GetWindowTextW(hwnd: Handle, dest: *mut u16, len: i32) -> i32;
     fn ShowWindow(hwnd: Handle, mode: i32) -> i32;
     fn SetForegroundWindow(hwnd: Handle) -> i32;
-    fn SetFocus(hwnd: Handle) -> Handle;
     fn SetTimer(hwnd: Handle, id: usize, ms: u32, callback: Handle) -> usize;
     fn LoadCursorW(module: Handle, id: *const u16) -> Handle;
+    fn LoadImageW(instance: Handle, name: *const u16, kind: u32, w: i32, h: i32, flags: u32) -> Handle;
     fn CreateIcon(instance: Handle, w: i32, h: i32, planes: u8, bits: u8,
         and_mask: *const u8, xor_mask: *const u8) -> Handle;
     fn DestroyIcon(icon: Handle) -> i32;
+    fn GetKeyState(code: i32) -> i16;
     fn GetCursorPos(point: *mut [i32; 2]) -> i32;
     fn GetSystemMetrics(key: i32) -> i32;
     fn SetWindowPos(hwnd: Handle, after: Handle, x:i32, y:i32, w:i32, h:i32, flags:u32) -> i32;
@@ -106,25 +109,16 @@ unsafe fn tray(op: u32) -> bool {
 
 unsafe fn control(id: usize) -> Handle { GetDlgItem(WINDOW, id as i32) }
 
-pub fn render(mode: &str, text: &str, phase: Phase) {
+pub fn render(mode: &str, text: &str, _phase: Phase) {
     unsafe {
         SetWindowTextW(control(MODE), wide(&format!("Airstep    ·    {mode}")).as_ptr());
         SetWindowTextW(control(OUTPUT), wide(text).as_ptr());
-        for id in [INPUT, SEND, FULL] { EnableWindow(control(id), (phase == Phase::Idle) as i32); }
-        ShowWindow(control(CONFIRM), if phase == Phase::Approval {5} else {0});
-        ShowWindow(control(UNLOCK), if phase == Phase::Locked {5} else {0});
+
     }
 }
 
 unsafe fn action(id: usize) {
     match id {
-        SEND => {
-            let mut text = [0u16; 2048];
-            let len = GetWindowTextW(control(INPUT), text.as_mut_ptr(), 2048);
-            dispatch(Some(Event::Ask(String::from_utf16_lossy(&text[..len as usize]))));
-            SetWindowTextW(control(INPUT), wide("").as_ptr());
-        }
-        CONFIRM => dispatch(Some(Event::Confirm)),
         FULL => { dispatch(Some(Event::Full)); ShowWindow(WINDOW, 0); }
         STOP => dispatch(Some(Event::Stop)),
         UNLOCK => dispatch(Some(Event::Unlock)),
@@ -147,14 +141,13 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, w: usize, l: isize) -> is
                 SetWindowPos(hwnd, null_mut(), x, y, 0, 0, 1);
                 ShowWindow(hwnd, 5);
                 SetForegroundWindow(hwnd);
-                SetFocus(control(INPUT));
             }
         }
         TRAY if l == 0x205 => action(STOP),
-        PERIOD => dispatch(None),
+        PERIOD | WAKE => dispatch(None),
         COMMAND if w >> 16 == 0 => action(w & 0xffff),
         CLOSE => action(HIDE),
-        DESTROY => { tray(2); PostQuitMessage(0); }
+        DESTROY => { RECEIVER.store(null_mut(), std::sync::atomic::Ordering::Release); tray(2); PostQuitMessage(0); }
         _ if TASKBAR != 0 && msg == TASKBAR => { if !tray(0) { action(QUIT); } }
         _ => return DefWindowProcW(hwnd, msg, w, l),
     }
@@ -167,25 +160,19 @@ pub fn run() -> io::Result<()> {
         let name = wide("AirstepDesktopPanel");
         let class = WindowClass {
             style: 0, proc, extra: 0, window_extra: 0, instance,
-            icon: null_mut(), cursor: LoadCursorW(null_mut(), 32512usize as *const u16),
+            icon: LoadImageW(instance,1usize as *const u16,1,32,32,0x8000), cursor: LoadCursorW(null_mut(), 32512usize as *const u16),
             background: 16usize as Handle, menu: null(), name: name.as_ptr(),
         };
         if RegisterClassW(&class) == 0 { return Err(io::Error::last_os_error()); }
         TASKBAR = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         WINDOW = CreateWindowExW(0x80, name.as_ptr(), wide("Airstep").as_ptr(), 0x80c80000,
-            0,0,410,280,null_mut(),null_mut(),instance,null_mut());
+            0,0,410,225,null_mut(),null_mut(),instance,null_mut());
         if WINDOW.is_null() { return Err(io::Error::last_os_error()); }
         for (id, kind, text, x, y, width, height, extra) in [
-            (MODE,"STATIC","Airstep",16,14,200,24,0u32),
-            (STOP,"BUTTON","停止",244,9,68,28,0),
-            (HIDE,"BUTTON","收起",316,9,68,28,0),
-            (OUTPUT,"EDIT","正在连接本机助手…",16,47,368,82,0x200844),
-            (INPUT,"EDIT","",16,143,278,32,0x800080),
-            (SEND,"BUTTON","发送",304,143,80,32,0),
-            (FULL,"BUTTON","语音与屏幕…",16,192,130,32,0),
-            (CONFIRM,"BUTTON","确认这一步",154,192,130,32,0),
-            (UNLOCK,"BUTTON","解除锁定",154,192,130,32,0),
-            (QUIT,"BUTTON","退出",304,192,80,32,0),
+            (MODE,"STATIC","Airstep",16,14,368,24,0u32),
+            (111,"STATIC","Ctrl+R 恢复监听 · Esc 停止",16,137,368,20,0),
+            (112,"STATIC","Ctrl+U 解锁 · Ctrl+M 设置 · Ctrl+Q 退出",16,158,368,20,0),
+            (OUTPUT,"STATIC","正在连接本机助手…",16,47,368,82,0),
         ] {
             let h = CreateWindowExW(0, wide(kind).as_ptr(), wide(text).as_ptr(), 0x50000000 | extra,
                 x,y,width,height,WINDOW,id as Handle,instance,null_mut());
@@ -203,8 +190,12 @@ pub fn run() -> io::Result<()> {
                 }
             }
         }
-        ICON = CreateIcon(instance,16,16,1,32,mask.as_ptr(),pixels.as_ptr().cast());
-        if ICON.is_null() || SetTimer(WINDOW,1,80,null_mut())==0 || !tray(0) {
+        ICON = LoadImageW(instance,1usize as *const u16,1,16,16,0);
+        if ICON.is_null() {
+            ICON = CreateIcon(instance,16,16,1,32,mask.as_ptr(),pixels.as_ptr().cast());
+        }
+        RECEIVER.store(WINDOW, std::sync::atomic::Ordering::Release);
+        if ICON.is_null() || SetTimer(WINDOW,1,25,null_mut())==0 || !tray(0) {
             return Err(io::Error::last_os_error());
         }
         if env::args().any(|s| s == "--show") {
@@ -217,7 +208,15 @@ pub fn run() -> io::Result<()> {
             if status == 0 { break; }
             if msg.msg == 0x100 && (msg.lparam & (1<<30)) == 0 {
                 if msg.wparam == 27 { dispatch(Some(Event::Escape)); continue; }
-                if msg.wparam == 13 && msg.hwnd == control(INPUT) { action(SEND); continue; }
+                if GetKeyState(17) < 0 {
+                    match msg.wparam {
+                        0x52 => { dispatch(Some(Event::Resume)); continue; }
+                        0x55 => { action(UNLOCK); continue; }
+                        0x4d => { action(FULL); continue; }
+                        0x51 => { action(QUIT); continue; }
+                        _ => {}
+                    }
+                }
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);

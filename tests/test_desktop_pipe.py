@@ -40,7 +40,7 @@ class DesktopTests(unittest.TestCase):
         return self.output.receive()
 
     def test_single_step_preview_and_risk(self):
-        self.assertIn("仅预演", self.request("ask\t1\t向下滚动"))
+        self.assertIn("未执行", self.request("ask\t1\t向下滚动"))
         self.assertIn("拦截", self.request("ask\t2\t删除文件"))
         self.assertIsNone(self.pipe.pending)
 
@@ -115,7 +115,7 @@ class DesktopTests(unittest.TestCase):
         response = self.request("ask\t1\t浏览下一段")
         self.assertEqual(len(response.splitlines()), 1)
         self.assertEqual(response.count("\t"), 2)
-        self.assertIn("仅预演", response)
+        self.assertIn("未执行", response)
         self.assertIsNone(self.pipe.pending)
         self.assertFalse(self.pipe.dispatch("ask\t1\t重复"))
 
@@ -136,7 +136,7 @@ class DesktopTests(unittest.TestCase):
         opener.assert_not_called()
         self.assertTrue(self.pipe.dispatch("panel"))
         self.assertTrue(launched.wait(timeout=2))
-        opener.assert_called_once_with("http://" + self.server.host + "/#" + self.server.secret)
+        opener.assert_called_once_with("http://" + self.server.host + "/preferences#" + self.server.secret)
 
     def test_real_subprocess_eof(self):
         proc = subprocess.run(
@@ -145,3 +145,27 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(proc.stdout.splitlines(), [b"ready\t0\tpreview", b"stopped\t0\t"])
         self.assertNotIn(b"http:", proc.stdout)
+
+    def test_native_vision_profile_and_cancel(self):
+        entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+        model = self.server.session.model = Mock(images=True)
+        model.name = "fixture"
+
+        def delayed(_):
+            entered.set()
+            release.wait(2)
+            finished.set()
+            return json.dumps(dict(action="open",value="browser",evidence="fixture",verified=False))
+
+        model.complete.side_effect = delayed
+        packet = json.dumps({"goal":"打开浏览器","jpeg":"/9gB/9k="})
+        self.assertIn("服务设置已变化",self.request("observe\t1\t8:"+packet))
+        self.assertFalse(model.complete.called)
+        self.assertTrue(self.pipe.dispatch("observe\t2\t0:"+packet))
+        self.assertTrue(entered.wait(2))
+        self.assertIn("stopped",self.request("stop"))
+        release.set()
+        self.assertTrue(finished.wait(2))
+        self.assertIn("已取消",self.request('observe\t3\t0:{"goal":"","jpeg":"/9gB/9k="}'))
+        self.assertIsNone(self.pipe.turn)
+        self.assertEqual(model.complete.call_count,1)
