@@ -2,6 +2,7 @@ use super::*;
 use std::ffi::{c_char, c_int, CStr, CString};
 
 extern "C" {
+    fn air_settings(kind:*const c_char, data:*const c_char);
     fn air_perform(step:*const c_char);
     #[cfg(not(test))]
     fn air_wake();
@@ -23,6 +24,10 @@ extern "C" fn action(code: c_int, input: *const c_char) {
         6 => Some(Event::Escape),
         7 => Some(Event::Unlock),
         8 => Some(Event::Quit),
+        9 | 10 if !input.is_null() => {
+            let text = unsafe { CStr::from_ptr(input) }.to_string_lossy().into_owned();
+            Some(if code==9 { Event::Media(text) } else { Event::Configure(text) })
+        }
         _ => return,
     };
     dispatch(event);
@@ -53,4 +58,11 @@ pub fn run() -> io::Result<()> {
 #[no_mangle]
 pub unsafe extern "C" fn air_stop_phrase(input: *const c_char) -> bool {
     !input.is_null() && CStr::from_ptr(input).to_str().is_ok_and(state::stop_phrase)
+}
+
+
+pub fn settings(kind:&str, data:&str) {
+    if let (Ok(kind), Ok(data))=(CString::new(kind), CString::new(data)) {
+        unsafe { air_settings(kind.as_ptr(), data.as_ptr()); }
+    }
 }

@@ -7,7 +7,7 @@ void (^sampleView)(NSView *, NSString *) = ^(NSView *view, NSString *name) {
     if (!folder) return;
     NSBitmapImageRep *image = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
     [view cacheDisplayInRect:view.bounds toBitmapImageRep:image];
-    if (view == panel.message) {
+    if (view == panel.message || view==preferences.window.contentView) {
         [NSGraphicsContext saveGraphicsState];
         NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:image];
         [NSColor.textBackgroundColor setFill];
@@ -20,7 +20,46 @@ void (^sampleView)(NSView *, NSString *) = ^(NSView *view, NSString *name) {
 __block int stage = 0, ticks = 0, trials = 0;
 __block double started = 0;
 [NSTimer scheduledTimerWithTimeInterval:0.005 repeats:YES block:^(NSTimer *test) {
-    if (++ticks > 3800 || (stage>1 && stage<6 && !working)) { fprintf(stderr,"failed stage %d: %s\n",stage,panel.message.stringValue.UTF8String); exit(1); }
+    if (++ticks > 3800 || (stage>1 && stage<6 && !working && !(stage==2 && !trials && uptime()-started<.4))) { fprintf(stderr,"failed stage %d: %s\n",stage,panel.message.stringValue.UTF8String); exit(1); }
+    if (stage==20 && preferences.window.visible) {
+        [preferences.provider selectItemAtIndex:2];
+        [preferences select:nil];
+        NSCAssert(preferences.audio.enabled, @"live audio requires separate grant");
+        sampleView(preferences.window.contentView,@"realtime.png");
+        [preferences.provider selectItemAtIndex:1];
+        [preferences select:nil];
+        NSCAssert(!preferences.audio.enabled && !preferences.audio.state,@"no Codex raw audio");
+        [preferences.save performClick:nil];
+        stage=21;
+        return;
+    }
+    if (stage==21 && preferences.save.enabled) {
+        NSCAssert([preferences.status.stringValue containsString:@"确认"],@"missing sharing gate");
+        sampleView(preferences.window.contentView,@"codex.png");
+        [preferences.provider selectItemAtIndex:0];
+        [preferences select:nil];
+        preferences.model.stringValue = @"fixture";
+        preferences.port.stringValue = @"19999";
+        [preferences.save performClick:nil];
+        stage=22;
+        return;
+    }
+    if (stage==22 && !preferences.window.visible) {
+        NSCAssert(!panel.voice.active && [panel.mode hasPrefix:@"Computer Use"],@"must remain paused");
+        panel.send(Full,NULL);
+        stage=23;
+        return;
+    }
+    if (stage==23 && preferences.window.visible) {
+        NSCAssert([preferences.model.stringValue isEqual:@"fixture"] &&
+            [preferences.port.stringValue isEqual:@"19999"],@"saved values");
+        sampleView(preferences.window.contentView,@"local.png");
+        [preferences.window performClose:nil];
+        [test invalidate];
+        puts("PASS native settings: realtime, Codex sharing gate, local save, reopen and cancel");
+        [panel quit:nil];
+        return;
+    }
     if (!stage) {
         if (!panel.idle) return;
         panel.configured = YES;
@@ -62,6 +101,10 @@ __block double started = 0;
         AVAudioPCMBuffer *pcm = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt frameCapacity:1024];
         pcm.frameLength = 1024;
         for (int i=0;i<1024;i++) pcm.floatChannelData[0][i]=.1f;
+        AirPCM *converter = [[AirPCM alloc] initWithFormat:fmt];
+        NSData *converted = [converter convert:pcm];
+        NSCAssert(converted.length>800 && converted.length<=1024,@"24 kHz mono conversion");
+        printf("PASS synthetic 48 kHz -> 24 kHz PCM16 %lu bytes\n",(unsigned long)converted.length);
         observeLevel(meter,pcm,mach_absolute_time());
         NSCAssert(panel.voice.hearing, @"signal");
         panel.companion.listening = panel.companion.hearing = YES;
@@ -84,6 +127,18 @@ __block double started = 0;
             NSCAssert(!panel.trash && simulatedTrashCount==(n==3), @"delete gate failed");
         }
         puts("PASS simulated audio, stop, lock, late transcript, trash review, expiry, changed file, single use");
+        working = speculative = panel.voice.active = YES;
+        submitted = @"助手打开浏览器";
+        spoken = @"助手打开文件夹";
+        air_perform("open 7");
+        NSCAssert(!simulatedOpenCount && waitForFinal,@"stale partial dispatched");
+        invalidateTurn();
+        working = earlySent = speculative = YES;
+        panel.handled = NO;
+        submitted = @"助手打开浏览器";
+        [panel recognize:@"助手打开文件夹" stage:Final];
+        NSCAssert(!working && !simulatedOpenCount,@"revised goal replayed an action");
+        puts("PASS stale partial rejected and correction after early dispatch stops the task");
         panel.voice.active = YES;
         if (![panel.mode hasPrefix:@"Computer Use"]) {
             for (NSString *text in @[@"打开浏览器",@"打开下载目录",@"向下滚动",@"输入你好",@"删除文件"]) {
@@ -93,6 +148,12 @@ __block double started = 0;
             }
             NSCAssert(!simulatedOpenCount && !simulatedDirect, @"no action without model");
             puts("PASS missing vision model blocks all actions");
+            if (![NSProcessInfo.processInfo.arguments containsObject:@"--drive"]) {
+                [panel pause];
+                panel.send(Full,NULL);
+                stage=20;
+                return;
+            }
             [test invalidate]; [panel quit:nil]; return;
         }
         stage=1;
@@ -101,11 +162,20 @@ __block double started = 0;
         fixtureFrame(1);
         panel.handled = NO;
         started = uptime();
-        [panel recognize:@"打开浏览器，给我搜索太空新闻" stage:Final];
-        [panel recognize:@"打开浏览器" stage:Final];
+        if (!trials) {
+            [panel recognize:@"打开浏览器" stage:Partial];
+        } else {
+            [panel recognize:@"打开浏览器，给我搜索太空新闻" stage:Final];
+            [panel recognize:@"打开浏览器" stage:Final];
+        }
         stage=2;
     } else if (stage==2 && simulatedOpenCount>trials) {
         NSCAssert(simulatedOpenCount==trials+1 && simulatedPlace==7 && !simulatedURL, @"only model browser request");
+        if (!trials) {
+            NSCAssert(!speechFinal && earlySent,@"must dispatch before final");
+            [panel recognize:@"打开浏览器，给我搜索太空新闻" stage:Final];
+            puts("PASS partial -> model -> first navigation before final -> extended final");
+        }
         fixtureFrame(3);
         stage=3;
     } else if (stage>=3 && stage<=5 && simulatedDirect==trials*3+stage-2) {

@@ -30,7 +30,7 @@ class DesktopPackageTests(unittest.TestCase):
                         resources = package / "Contents/Resources"
                         info = plistlib.loads((package / "Contents/Info.plist").read_bytes())
                         self.assertTrue(info["LSUIElement"])
-                        self.assertEqual(info["CFBundleVersion"], "0.5.3")
+                        self.assertEqual(info["CFBundleVersion"], "0.6.0")
                         self.assertTrue(info["NSSpeechRecognitionUsageDescription"])
                         self.assertTrue(info["NSMicrophoneUsageDescription"])
                         icon = (resources / info["CFBundleIconFile"]).read_bytes()
@@ -41,6 +41,6 @@ class DesktopPackageTests(unittest.TestCase):
                     if system == "Linux":
                         self.assertTrue((package / "desktop/airstep.svg").is_file())
                     self.assertTrue((resources / "airstep/desktop_pipe.py").is_file())
-                    self.assertTrue((resources / "airstep/web/app.js").is_file())
+                    self.assertFalse((resources / "airstep/web").exists())
                     self.assertFalse((resources / "airstep/native").exists())
                     self.assertFalse(any(p.name.startswith(".") for p in package.rglob("*")))

@@ -4,10 +4,11 @@
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc != 2) return 2;
+        if (argc != 2 && argc != 3) return 2;
+        BOOL settings = argc==3, form=NO;
         NSTask *app = [NSTask new];
         app.executableURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]]];
-        app.arguments = @[@"--no-mic", @"--no-screen"];
+        app.arguments = settings ? @[@"--settings",@"--no-mic",@"--no-screen"] : @[@"--no-mic", @"--no-screen"];
         NSError *error = nil;
         if (![app launchAndReturnError:&error]) {
             NSLog(@"%@",error);
@@ -35,11 +36,12 @@ int main(int argc, char **argv) {
                         if (distance<100 && distance>20) near=YES;
                         if (i==15) printf("badge to cursor %.1f pt\n",distance);
                     }
-                    if (w > 48 || h > 48) unexpected = YES;
+                    if (w==552 && h>=502) form = YES;
+                    if (!settings && (w > 48 || h > 48)) unexpected = YES;
                 }
             }
-            if (!found || !near || unexpected || !app.running) return 1;
-            puts("PASS: packaged Mac app starts with the badge only, sensors disabled");
+            if (!found || !near || unexpected || !app.running || (settings && !form)) return 1;
+            puts(settings ? "PASS: native settings window in packaged app" : "PASS: packaged Mac app starts with the badge only, sensors disabled");
         } @finally {
             if (app.running) [app terminate];
             [app waitUntilExit];

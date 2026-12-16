@@ -18,6 +18,10 @@ check the previous action against the previous and current screenshots. Set veri
 only when the previous action visibly succeeded. On the first call use false. If it failed, is
 unsafe or ambiguous, use stop. If the goal is visibly met use done. Otherwise choose ONE
 necessary action. Never repeat an action that failed. A question is answered via done.
+A partial goal is still being spoken. If partial=true and there is an unambiguous,
+independently requested first navigation step, choose open, location or scroll.
+Otherwise return wait with empty value. Never infer missing words. A subsequent
+final goal supersedes partial words but preserves the executed steps.
 Allowed actions and string values:
 open: browser/home/desktop/documents/downloads/pictures/music/videos/applications
 website: exact public domain or HTTPS path from user; no credentials, ports, query or fragment
@@ -86,7 +90,7 @@ def validate(obj, task, system):
 
 
 class Computer:
-    """One immutable goal, one outstanding action and at most two frames per call."""
+    """One utterance, one outstanding action and at most two frames per call."""
     def __init__(self, model, goal, system):
         if not model or not model.images:
             raise ValueError(NO_MODEL)
@@ -97,8 +101,19 @@ class Computer:
         self.previous = self.digest = None
         self.history = []
         self.timings = []
+        self.identity = object()
 
-    def decide(self, jpeg, focus="unknown"):
+    def finish_goal(self, goal):
+        if (not isinstance(goal, str) or not goal.startswith(self.goal) or not goal.isprintable()
+                or len(goal)>1000 or SECRET.search(goal) or len(self.history)!=1 or not self.provisional):
+            raise ValueError("语音指令已修改，已停止。")
+        self.goal = goal
+        self.provisional = False
+
+    def decide(self, jpeg, focus="unknown", partial=False):
+        if type(partial) is not bool or (partial and self.history):
+            raise ValueError("语音阶段错误。")
+        self.provisional = partial
         if not isinstance(jpeg, str) or not 4 <= len(jpeg) <= 2_000_000:
             raise ValueError("画面无效或过大。")
         raw = base64.b64decode(jpeg,validate=True)
@@ -111,24 +126,30 @@ class Computer:
             raise ValueError("任务已过期。")
         if focus not in ("address","text","unknown"):
             raise ValueError("无效的焦点状态。")
-        detail = json.dumps({"goal":self.goal,"platform":self.system,"focus":focus,"executed":self.history}, ensure_ascii=False)
+        detail = json.dumps({"goal":self.goal,"partial":partial,"platform":self.system,"focus":focus,"executed":self.history}, ensure_ascii=False)
         content = [{"type":"text","text":detail}]
         for image in (self.previous,jpeg):
             if image:
                 content.append({"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+image}})
         start = time.monotonic()
-        raw = self.model.complete({"model":self.model.name, "stream":False,
-            "messages":[{"role":"system","content":SYSTEM},{"role":"user","content":content}]})
+        if hasattr(type(self.model), "decide_desktop"):
+            raw = self.model.decide_desktop(self.identity, SYSTEM, detail, content[-1]["image_url"]["url"])
+        else:
+            raw = self.model.complete({"model":self.model.name, "stream":False,
+                "messages":[{"role":"system","content":SYSTEM},{"role":"user","content":content}]})
         self.timings.append(round((time.monotonic()-start)*1000,2))
         if os.getenv("AIRSTEP_TIMINGS") == "1":
             print("computer_use model_round_trip_ms=%.2f images=%d" % (
-                self.timings[-1], len(content)-1), file=sys.stderr, flush=True)
+                self.timings[-1], 1 if hasattr(type(self.model), "decide_desktop") else len(content)-1), file=sys.stderr, flush=True)
         if time.monotonic()>self.deadline:
             raise ValueError("模型回复超时。")
         try:
             obj = structured(raw)
         except (ValueError, TypeError, RecursionError):
             raise ValueError("模型未返回单个 JSON 动作。") from None
+        if partial and (obj.get("action") not in ("open","location","scroll")
+                        or DANGER.search(self.goal) or DELETE.search(self.goal)):
+            return {"step":"wait -"}
         verb, value = validate(obj,self.goal,self.system)
         if verb=="enter" and (focus!="address" or not self.history or self.history[-1][0]!="type"):
             raise ValueError("没有可核对的地址栏输入。")

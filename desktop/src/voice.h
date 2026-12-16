@@ -2,6 +2,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Speech/Speech.h>
 #import <stdatomic.h>
+#import "media.h"
 #import <mach/mach_time.h>
 
 // Per-turn signal only. No PCM, transcript or device name is persisted.
@@ -40,6 +41,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
 @property (strong) SFSpeechRecognitionTask *task;
 @property (strong) NSTimer *deadline, *silence;
 @property (copy) NSString *language, *partial;
+@property (copy) void (^pcm)(NSData *);
 @property (copy) void (^update)(NSString *, AirStage);
 @property NSUInteger serial, failures;
 @property BOOL active, tapped;
@@ -172,10 +174,16 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
         AirLevel *meter = [AirLevel new];
         self.level = meter;
         self.listeningSince = NSProcessInfo.processInfo.systemUptime;
+        AirPCM *track = self.pcm ? [[AirPCM alloc] initWithFormat:format] : nil;
+        if (self.pcm && !track) { [self fail:@"音频转换不可用。"]; return; }
+        track.output = ^(NSData *data) {
+            if (token==self.serial && self.active && self.pcm) self.pcm(data);
+        };
         AVAudioNodeTapBlock tap = ^(AVAudioPCMBuffer *buf, AVAudioTime *time) {
             (void)time;
             observeLevel(meter,buf,mach_absolute_time());
             [audio appendAudioPCMBuffer:buf];
+            [track push:buf];
         };
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
         if (@available(macOS 27.0,*)) {

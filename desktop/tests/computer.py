@@ -19,7 +19,8 @@ class Fixture(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         content = data["messages"][-1]["content"]
         goal = json.loads(content[0]["text"])
-        assert goal["goal"] == "打开浏览器，给我搜索太空新闻"
+        assert goal["partial"] == (Fixture.calls==0)
+        assert goal["goal"] == ("打开浏览器" if Fixture.calls==0 else "打开浏览器，给我搜索太空新闻")
         assert all(i["image_url"]["url"].startswith("data:image/jpeg;base64,/9j/") for i in content[1:])
         prior = [["open","browser"],["location",""],["type","太空新闻"],["enter",""]]
         stage = Fixture.calls % 5

@@ -1,0 +1,166 @@
+"""Real pipe and worker threads, synthetic PCM/JPEG and a scripted protocol peer."""
+import base64
+import json
+import queue
+import subprocess
+import sys
+import threading
+import unittest
+
+from airstep.computer import Computer
+from airstep.realtime import Stream
+
+JPEG = "/9gB/9k="
+URL = "data:image/jpeg;base64," + JPEG
+
+PEER = """
+import json,sys
+n = 0
+for line in sys.stdin:
+    data = json.loads(line)
+    event = data["type"]
+    print(event, file=sys.stderr, flush=True)
+    if event=="session.update":
+        s = data["session"]
+        assert s["audio"]["input"]["format"]==dict(type="audio/pcm",rate=24000)
+        print(json.dumps(dict(type="session.updated", session=s)))
+    if event=="input_audio_buffer.commit":
+        print(json.dumps(dict(type="input_audio_buffer.committed",item_id="sound")))
+    if event=="conversation.item.create":
+        parts=data["item"]["content"]
+        assert parts[-1]["type"]=="input_image"
+        if len(parts)>1:
+            goal=parts[0]["text"]
+    if event=="response.create":
+        n+=1
+        if goal=="hold":
+            continue
+        part=dict(type="output_text",text="answer"+str(n))
+        msg=dict(id="reply"+str(n),type="message",content=[part])
+        print(json.dumps(dict(type="response.done",response=dict(status=goal,output=[msg]))))
+"""
+
+
+class StreamTest(unittest.TestCase):
+    def setUp(self):
+        self.proc = subprocess.Popen([sys.executable, "-u", "-c", PEER], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.link = Stream(self.proc)
+        self.addCleanup(self.finish)
+
+    def finish(self):
+        self.link.close()
+        self.proc.wait(timeout=2)
+        self.proc.stderr.close()
+
+    def test_reuse_and_retire(self):
+        self.link.enqueue(("a",base64.b64encode(bytes(4800)).decode()))
+        self.link.enqueue(("v",JPEG))
+        self.assertEqual(self.link.decide("completed",URL),"answer1")
+        self.link.enqueue(("end",None))
+        self.assertEqual(self.link.decide("completed",URL),"answer2")
+        self.link.close()
+        events = self.proc.stderr.read().decode().splitlines()
+        self.assertEqual(events[:6], ["session.update","input_audio_buffer.append",
+            "conversation.item.create","input_audio_buffer.commit","conversation.item.create","response.create"])
+        self.assertEqual(events.count("conversation.item.delete"),4)
+        self.assertEqual(events.count("session.update"),1)
+        self.assertEqual(events.count("response.create"),2)
+
+    def test_incomplete_is_not_action(self):
+        with self.assertRaises(ValueError):
+            self.link.decide("incomplete",URL)
+        self.assertTrue(self.link.closed.is_set())
+
+    def test_close_while_pending(self):
+        errors = queue.Queue()
+        def ask():
+            try:
+                self.link.decide("hold",URL)
+            except ValueError as exc:
+                errors.put(exc)
+        threading.Thread(target=ask, daemon=True).start()
+        self.assertTrue(self.link.ready.wait(2))
+        for _ in range(3):
+            event = self.proc.stderr.readline()
+        self.assertEqual(event,b"response.create\n")
+        self.link.close()
+        self.assertIsInstance(errors.get(timeout=2), ValueError)
+
+
+class DecisionTest(unittest.TestCase):
+    def model(self, action, value):
+        class Model:
+            name = "fixture"
+            images = True
+
+            def complete(self, payload):
+                detail = json.loads(payload["messages"][-1]["content"][0]["text"])
+                return json.dumps(dict(action=action,value=value,evidence="fixture",verified=bool(detail["executed"])))
+        return Model()
+
+    def test_partial_is_never_a_general_input(self):
+        for action in ("type","click","website","key","enter","trash","wait","done","stop"):
+            turn = Computer(self.model(action,""), "助手，打开浏览器","Darwin")
+            self.assertEqual(turn.decide(JPEG,partial=True), {"step":"wait -"})
+            self.assertFalse(turn.history)
+
+    def test_early_step_cannot_be_rewritten(self):
+        turn = Computer(self.model("open","browser"),"助手打开浏览器","Darwin")
+        self.assertEqual(turn.decide(JPEG,partial=True),{"step":"open 7"})
+        for changed in ("助手打开下载","助手打开浏览器密码","助手打开浏览器\n"):
+            with self.assertRaises(ValueError):
+                turn.finish_goal(changed)
+        turn.finish_goal("助手打开浏览器搜索新闻")
+        with self.assertRaises(ValueError):
+            turn.finish_goal("助手打开浏览器搜索新闻一次")
+        with self.assertRaises(ValueError):
+            turn.decide("/9gC/9k=")
+
+
+CODEX_PEER = """
+import json,sys
+thread = 0
+for line in sys.stdin:
+    msg=json.loads(line)
+    if msg["method"]=="initialized": continue
+    method,p=msg["method"],msg["params"]
+    result={}
+    if method=="model/list":
+        result={"data":[{"model":"test-vision","isDefault":True}]}
+    if method=="thread/start":
+        assert p["sandbox"]=="read-only" and p["ephemeral"] and p["model"]=="test-vision"
+        thread+=1
+        result={"thread":{"id":str(thread)}}
+    if method=="turn/start":
+        assert p["effort"]=="none" and p["threadId"]==str(thread)
+        assert [i["type"] for i in p["input"]]==["text","image"]
+        result={"turn":{"id":str(msg["id"])}}
+    print(json.dumps(dict(id=msg["id"],result=result)))
+    if method=="turn/start":
+        turn=result["turn"]["id"]
+        item=dict(type="agentMessage",text=str(thread))
+        print(json.dumps(dict(method="item/completed",params=dict(threadId=str(thread),turnId=turn,item=item))))
+        print(json.dumps(dict(method="turn/completed",params=dict(threadId=str(thread),turn=dict(id=turn,status="completed")))))
+"""
+
+
+class CodexTest(unittest.TestCase):
+    def test_warm_session_per_task(self):
+        from unittest.mock import patch
+        from airstep.codex_session import CodexSession
+        child = subprocess.Popen([sys.executable,"-u","-c",CODEX_PEER],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+        with patch("subprocess.run") as listing, patch("subprocess.Popen",return_value=child) as launch:
+            listing.return_value.stdout = b'[{"name":"example"}]'
+            link = CodexSession("synthetic","",{})
+            self.assertIn("mcp_servers.example.enabled=false", launch.call_args.args[0])
+        try:
+            first=object()
+            link.prepare("fixture")
+            self.assertEqual(link.decide(first,"fixture","step 1",URL),"1")
+            self.assertEqual(link.decide(first,"fixture","step 2",URL),"1")
+            self.assertEqual(link.decide(object(),"fixture","new task",URL),"2")
+            self.assertIsNone(child.poll())
+        finally:
+            link.close()
+            child.wait(timeout=3)

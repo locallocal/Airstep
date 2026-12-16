@@ -4,4 +4,4 @@ from airstep.server import Server
 
 with Server(tray=True) as app:
     print(f"http://{app.host}/#{app.secret}", flush=True)
-    serve(app)
+    serve(app, web=True)

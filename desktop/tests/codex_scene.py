@@ -13,6 +13,7 @@ if __name__=="__main__":
                                 "--allow-images"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
     try:
         assert service.stdout.readline().strip()=="ready\t0\t0:codex+vision"
+        print("media\t0\twarm", file=service.stdin, flush=True)
         goal = "打开浏览器，给我搜索太空新闻"
         # Each response changes the fixture, never an actual OS window.
         scene = "focused"

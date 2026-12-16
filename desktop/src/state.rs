@@ -8,7 +8,7 @@ pub enum Phase { Starting, Idle, Asking, Running, Locked, Offline }
 pub enum Event {
     #[allow(dead_code)]
     Resume,
-    Ask(String), Full, Abort, Stop, Collapse, Escape, Unlock, Quit,
+    Ask(String), Configure(String), Media(String), Full, Abort, Stop, Collapse, Escape, Unlock, Quit,
 }
 
 pub struct State {
@@ -18,6 +18,7 @@ pub struct State {
     pub external: bool,
     pub standalone: bool,
     profile: u64,
+    pub form: Option<(String, String)>,
     pub step: Option<String>,
     id: u64,
     deadline: Option<Instant>,
@@ -32,7 +33,7 @@ pub fn stop_phrase(text: &str) -> bool {
 impl State {
     pub fn new() -> Self {
         Self { phase: Phase::Starting, message:"正在连接本机助手…".into(),
-            standalone:false, profile:0, step:None, mode:"启动中", external:false, id:0, deadline:None, escape:None }
+            standalone:false, form:None, profile:0, step:None, mode:"启动中", external:false, id:0, deadline:None, escape:None }
     }
 
     fn reset(&mut self) {
@@ -64,9 +65,17 @@ impl State {
                 self.profile=version;
                 let provider = text.trim_end_matches("+vision");
                 self.external = provider!="local";
-                self.mode = if text.ends_with("+vision") { "Computer Use" } else { "未连接视觉模型" };
+                self.mode = if text=="realtime+vision" { "Computer Use · Realtime" } else if text.ends_with("+vision") { "Computer Use" } else { "未连接视觉模型" };
                 self.reset();
                 self.message = format!("服务设置 · {provider} · {}", self.mode);
+            }
+            Some(kind @ ("settings" | "invalid" | "saved")) if self.phase==Phase::Idle => {
+                self.form = Some((kind.to_owned(), text.to_owned()));
+                self.message = match kind {
+                    "saved" => "服务设置已保存 · 请恢复监听",
+                    "invalid" => text,
+                    _ => "设置中 · 已暂停监听",
+                }.into();
             }
             Some("stopped") => {
                 self.reset();
@@ -127,7 +136,7 @@ impl State {
             }
             Ask(text) if matches!(self.phase,Idle|Running) => {
                 if stop_phrase(&text) { return self.event(Stop,now); }
-                if self.mode!="Computer Use" || self.standalone {
+                if !self.mode.starts_with("Computer Use") || self.standalone {
                     self.message="需要视觉模型 · 请检查 Python 和模型与服务设置。".into();
                     return None;
                 }
@@ -146,7 +155,18 @@ impl State {
                 self.message="模型服务需要可用的 Python 3.9+。".into();
                 None
             }
-            Full if self.phase==Idle => Some("panel".into()),
+            Full if self.phase==Idle => Some("settings".into()),
+            Configure(value) if self.phase==Idle && !self.standalone => {
+                if value.len()<=500 && !value.chars().any(char::is_control) && value.split('|').count()==9 {
+                    Some(format!("configure\t{value}"))
+                } else {
+                    self.form = Some(("invalid".into(), "请检查设置中的特殊字符或长度。".into()));
+                    None
+                }
+            }
+            Media(data) if matches!(self.phase,Idle|Running|Asking) &&
+                (self.mode=="Computer Use · Realtime" || (self.external && data=="warm")) && data.len()<=2_010_000 &&
+                !data.chars().any(char::is_control) => Some(format!("media\t{}\t{data}",self.profile)),
             _=>None,
         }
     }
@@ -155,6 +175,22 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn private_settings_and_media_do_not_create_decisions() {
+        let mut s=State::new();
+        let now=Instant::now();
+        s.receive("ready\t0\t1:codex+vision",now);
+        assert_eq!(s.event(Event::Full,now).as_deref(),Some("settings"));
+        assert!(s.event(Event::Configure("1|bad\nstop|||||1|1|0".into()),now).is_none());
+        assert!(s.event(Event::Media("a:test".into()),now).is_none());
+        s.receive("service\t0\t2:realtime+vision",now);
+        assert_eq!(s.event(Event::Media("begin".into()),now).as_deref(),Some("media\t2\tbegin"));
+        s.event(Event::Ask("voice".into()),now);
+        assert_eq!(s.event(Event::Media("v:test".into()),now).as_deref(),Some("media\t2\tv:test"));
+        assert_eq!(s.phase,Phase::Asking);
+        assert_eq!(s.id,1);
+        assert!(s.step.is_none());
+    }
     #[test]
     fn all_goals_need_vision_and_only_stop_is_local() {
         for goal in ["打开浏览器","向下滚动","点击","搜索今天新闻","删除文件","输入 hello","what time is it"] {
@@ -196,3 +232,10 @@ mod tests {
         assert_eq!(s.phase,Phase::Idle);
     }
 }
+
+#[allow(dead_code)]
+pub const SERVICES: [(&str,&str);8] = [
+    ("local","本机视觉服务 · 127.0.0.1"), ("codex","Codex CLI · 已有登录"),
+    ("openai","OpenAI"), ("anthropic","Anthropic"), ("gemini","Google Gemini"),
+    ("qwen","通义千问 · 国际"), ("openrouter","OpenRouter"), ("custom","自定义 · AIRSTEP_API_BASE"),
+];

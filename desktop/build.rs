@@ -20,7 +20,7 @@ fn main() {
     };
     let mut archive = Command::new("ar");
     archive.arg("rcs").arg(out.join("libpanel.a"));
-    for module in ["panel", "vision"] {
+    for module in ["panel", "vision", "realtime"] {
         let object = out.join(format!("{module}.o"));
         let source = format!("src/{module}.m");
         println!("cargo:rerun-if-changed={source}");
@@ -37,6 +37,9 @@ fn main() {
         archive.arg(object);
     }
     assert!(archive.status().unwrap().success());
+    println!("cargo:rerun-if-changed=src/settings.h");
+    println!("cargo:rerun-if-changed=src/media.h");
+    println!("cargo:rerun-if-changed=src/stream.h");
     println!("cargo:rerun-if-changed=src/voice.h");
     println!("cargo:rerun-if-changed=src/open.h");
     println!("cargo:rerun-if-changed=src/drive.h");

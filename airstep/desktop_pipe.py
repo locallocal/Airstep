@@ -3,7 +3,7 @@ import json
 import os
 import sys
 import threading
-import webbrowser
+
 
 from .computer import Computer, NO_MODEL
 from .planning import STOP, normalize
@@ -70,7 +70,9 @@ class DesktopPipe:
                         turn = self.turn if number == self.number else None
                     if turn is None or turn.model is not model:
                         raise ValueError("该操作已取消。")
-                result = turn.decide(data["jpeg"], data.get("focus","unknown"))
+                    if "finalGoal" in data:
+                        turn.finish_goal(data["finalGoal"])
+                result = turn.decide(data["jpeg"], data.get("focus","unknown"), data.get("partial",False))
             else:
                 from .portable import execute
                 result = execute(session, model, packet, generation)
@@ -111,9 +113,44 @@ class DesktopPipe:
         if line in ("quit", "stop"):
             self.interrupt(clear=line == "quit")
             return line != "quit"
-        if line == "panel":
-            url = f"http://{self.server.host}/preferences#{self.server.secret}"
-            threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+        if line == "settings":
+            with self.guard:
+                info = self.server.info
+                values = [info.get(key) for key in ("profile","provider","model","modelPort","sttPort","sttName")]
+                # LocalModel.name is often a display label for a CLI default.
+                values[2] = getattr(self.server.session.model, "selected", values[2])
+                self._send("settings", "|".join("" if v is None else str(v) for v in values))
+            return True
+        if line.startswith("configure\t"):
+            try:
+                version, kind, name, port, stt, speech, images, consent, audio = line[10:].split("|")
+                if any(f not in ("0","1") for f in (images,consent,audio)) or len(line)>512:
+                    raise ValueError
+                data = dict(provider=kind, model=name, modelPort=int(port) if port else None,
+                            sttPort=int(stt) if stt else None, sttName=speech,
+                            images=images=="1", consent=consent=="1")
+                if kind != "local" and not (data["consent"] and data["images"]):
+                    raise ValueError("请确认外部服务会收到语音转写及全屏画面。")
+                if kind in ("deepseek","claude"):
+                    raise ValueError("原生操作需要支持图像的服务。")
+                self.server.configure(data, version, native_audio=audio=="1")
+                with self.guard:
+                    self._send("saved", stt+"|"+speech)
+            except (ValueError, OverflowError) as exc:
+                with self.guard:
+                    error = str(exc)
+                    self._send("invalid", error if error and not error.isascii() else "请检查端口、模型及授权。")
+            return True
+        if line.startswith("media\t"):
+            if line.count("\t")!=2:
+                return False
+            _, version, payload = line.split("\t",2)
+            model = self.server.session.model
+            if version==str(self.server.info["profile"]):
+                if payload=="warm" and getattr(model,"kind","")=="codex" and model.images:
+                    model.warm()
+                elif hasattr(type(model), "media"):
+                    model.media(payload)
             return True
         fields = line.split("\t", 2)
         with self.guard:
@@ -161,15 +198,19 @@ class DesktopPipe:
             return True
 
 
-def serve(server):
+def serve(server, *, web=False):
     if sys.platform == "darwin" and os.environ.get("AIRSTEP_VISION"):
         from .vision import Vision
         server.session.reader = Vision(os.environ["AIRSTEP_VISION"])
         server.info["reader"] = True
     pipe = DesktopPipe(server, sys.stdout)
     server.desktop_pipe = pipe
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
-    worker.start()
+    if web:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+    else:
+        # Native settings use the private inherited pipe exclusively.
+        server.socket.close()
     try:
         mode = "auto" if server.info["auto"] else "drive" if server.info["drive"] else "preview"
         with pipe.guard:
@@ -182,5 +223,6 @@ def serve(server):
     finally:
         pipe.closed = True
         server.session.stop(clear=True)
-        server.shutdown()
-        worker.join()
+        if web:
+            server.shutdown()
+            worker.join()

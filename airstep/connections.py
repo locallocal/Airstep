@@ -194,6 +194,13 @@ def cli_error(stderr):
     return "命令行模型未完成，请核对版本、现有登录与额度。"
 
 
+def cli_environment():
+    env = {k:v for k,v in os.environ.items() if k not in
+           {row[2] for row in CLOUD.values()} and k not in ("CODEX_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
+    env.update(DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+    return env
+
+
 class CommandModel(LocalModel):
     images = False
 
@@ -208,9 +215,59 @@ class CommandModel(LocalModel):
         self.args = arguments(kind, self.binary, name)
         self.lock = threading.Lock()
         self.children = set()
+        self.desktop = None
+        self.deciding = threading.Lock()
+        self.epoch = 0
+
+    def close(self):
+        self.cancel()
+        super().close()
+
+    def warm(self):
+        from .computer import SYSTEM
+        epoch = self.epoch
+        def prepare():
+            try:
+                self._desktop_call(epoch, None, SYSTEM, None, None)
+            except Exception:
+                pass  # No user data or actions. Surface errors on the actual turn.
+        threading.Thread(target=prepare, daemon=True).start()
+
+    def decide_desktop(self, task, instructions, detail, image):
+        return self._desktop_call(self.epoch, task, instructions, detail, image)
+
+    def _desktop_call(self, epoch, task, instructions, detail, image):
+        from .codex_session import CodexSession
+        if not self.images or not self.deciding.acquire(timeout=22 if task else 0):
+            raise ValueError("Codex 未开启图片或仍在处理上一个请求。")
+        link = None
+        try:
+            with self.lock:
+                if epoch!=self.epoch:
+                    raise ValueError("会话已取消。")
+                link = self.desktop
+            if not link or link.closed.is_set():
+                link = CodexSession(self.binary, self.selected, cli_environment())
+                with self.lock:
+                    if epoch!=self.epoch:
+                        raise ValueError("会话已取消。")
+                    self.desktop = link
+            if task is None:
+                return link.prepare(instructions)
+            return link.decide(task, instructions, detail, image)
+        except Exception:
+            if link:
+                link.close()
+            raise
+        finally:
+            self.deciding.release()
 
     def cancel(self):
         with self.lock:
+            self.epoch += 1
+            if self.desktop:
+                self.desktop.close()
+                self.desktop = None
             for proc in self.children:
                 if proc.poll() is None:
                     proc.kill()
@@ -252,9 +309,7 @@ class CommandModel(LocalModel):
                             out.write(frame)
                         args.extend(["--image",str(path)])
                     args.extend(["--","-"])
-                env = {k:v for k,v in os.environ.items() if k not in
-                       {row[2] for row in CLOUD.values()} and k not in ("CODEX_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
-                env.update(DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+                env = cli_environment()
                 with self.lock:
                     proc = subprocess.Popen(args, cwd=directory, env=env, stdin=subprocess.PIPE,
                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,

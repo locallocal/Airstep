@@ -65,7 +65,7 @@ def main():
     stt = (args.stt_port, args.stt_model) if args.stt_port else None
     if args.auto and not (args.drive and model and model.images):
         parser.error("--auto 需要 --drive 和允许接收画面的视觉模型")
-    with Server(args.port, model, stt, args.drive, args.auto, args.tray or args.desktop_pipe) as app:
+    with Server(args.port, model, stt, args.drive, args.auto, args.tray or args.desktop_pipe, native=args.desktop_pipe) as app:
         if args.desktop_pipe:
             from .desktop_pipe import serve
             serve(app)

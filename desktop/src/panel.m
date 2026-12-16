@@ -8,7 +8,7 @@
 @class AirScreen, AirTrash;
 
 typedef void (*AirEvent)(int, const char *);
-enum { Tick, Ask, AbortTask, Full, Stop, Collapse, Escape, Unlock, Quit };
+enum { Tick, Ask, AbortTask, Full, Stop, Collapse, Escape, Unlock, Quit, Media, Configure };
 
 @interface AirPanel : NSObject <NSApplicationDelegate>
 @property(nonatomic, strong) NSStatusItem *item;
@@ -116,6 +116,7 @@ static NSString *approvalKeys(void) {
 }
 
 #import "computer.h"
+#import "settings.h"
 #ifdef AIR_E2E_TEST
 #import "../tests/latency.inc"
 #endif
@@ -206,8 +207,14 @@ static NSString *approvalKeys(void) {
 
 - (void)resume {
 #if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
-    if (self.locked || !self.idle || self.voice.active) return;
-    if (!self.noMic) [self.voice start];
+    if (preferences.window.visible || self.locked || !self.idle || self.voice.active) return;
+    self.voice.pcm = nil;
+    if ([self.mode containsString:@"Realtime"]) self.voice.pcm = ^(NSData *data) { acceptPCM(data); };
+    if (!self.noMic) {
+        if (self.external && !self.noScreen && ![self.mode containsString:@"Realtime"])
+            self.send(Media,"warm");
+        [self.voice start];
+    }
 
 #endif
 }
@@ -237,6 +244,9 @@ static NSString *approvalKeys(void) {
 
 - (void)recognize:(NSString *)text stage:(AirStage)stage {
     if (stage == Listening || stage == Preparing || stage == Fault) {
+        if (working && speculative && !speechFinal) abortTurn(@"未收到完整语音，已停止。");
+        if (!working) { endMedia(); spoken=nil; }
+        revision++;
         self.handled = NO;
         [self indicator];
         if (stage == Preparing && SFSpeechRecognizer.authorizationStatus!=SFSpeechRecognizerAuthorizationStatusAuthorized) {
@@ -259,23 +269,60 @@ static NSString *approvalKeys(void) {
         [self stopTask:nil];
         return;
     }
+    if (self.handled || NSApp.modalWindow || !self.voice.active || !text.length) return;
+    BOOL final = stage == Final;
+    BOOL awake = !self.external || [text hasPrefix:@"助手"] ||
+        [text.lowercaseString hasPrefix:@"airstep "] || [text.lowercaseString hasPrefix:@"airstep,"];
+    NSUInteger change = ++revision;
+    if (working && speculative && !speechFinal) {
+        if (!awake || (earlySent && ![text hasPrefix:submitted])) {
+            self.handled = YES;
+            abortTurn(earlySent ? @"指令已修改，已停止后续动作。" : @"语音已修改，已取消。");
+            return;
+        }
+        spoken = text;
+        if (final) {
+            beginMedia(YES);
+            self.handled = speechFinal = YES;
+            if (waitForFinal) observeFrame(spoken);
+            else if (feedbackReady) observeFrame(@"");
+        }
+        return;
+    }
     if (working || !self.idle) { self.handled = YES; return; }
-    if (self.handled || NSApp.modalWindow || !self.voice.active) return;
-    if (stage != Final || !text.length) return;
-    self.handled = YES;
+    if (final) self.handled = YES;
     if (![self.mode hasPrefix:@"Computer Use"]) {
-        [self caption:@"需要视觉模型 · 请在菜单栏 A 的“模型与服务”中设置。"]; return;
+        if (final) [self caption:@"需要视觉模型 · 请在菜单栏 A 的“模型与服务”中设置。"];
+        return;
     }
-    if (self.external && ![text hasPrefix:@"助手"] && ![text.lowercaseString hasPrefix:@"airstep "]
-        && ![text.lowercaseString hasPrefix:@"airstep,"]) {
-        [self caption:@"外部服务会收到全屏画面和转写，请用“助手”开头。"]; return;
+    if (!awake) {
+        spoken=nil;
+        endMedia();
+        if (final) [self caption:@"外部服务会收到全屏画面和转写，请用“助手”开头。"];
+        return;
     }
-    if (!self.screen.active || !self.screen.frame) { [self caption:@"需要可用的屏幕录制画面。"]; return; }
-    invalidateTurn();
-    working = YES;
-    turnDisplay = self.screen.display;
-    [self caption:@"正在看屏幕…"];
-    observeFrame(text);
+    if (!self.screen.active || !self.screen.frame) {
+        if (final) [self caption:@"需要可用的屏幕录制画面。"];
+        return;
+    }
+    if (self.external && !self.handled && !spoken && ![self.mode containsString:@"Realtime"]) {
+        panel.send(Media,"warm");
+        spoken = text;
+    }
+    beginMedia(final);
+    void (^begin)(void) = ^{
+        if (change!=revision || working || !self.idle || !self.voice.active || NSApp.modalWindow) return;
+        ++turnID;
+        spoken = text;
+        speechFinal = final;
+        working = YES;
+        turnDisplay = self.screen.display;
+        [self caption:final ? @"正在看屏幕…" : @"边听边看…"];
+        observeFrame(text);
+    };
+    if (final) begin();
+    else if (text.length >= (self.external ? 6 : 4))
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,140*NSEC_PER_MSEC),dispatch_get_main_queue(),begin);
 }
 
 - (void)preferences:(id)sender {
@@ -386,7 +433,7 @@ static NSString *approvalKeys(void) {
     if (!self.noMic) [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskKeyDown|NSEventMaskLeftMouseDown|
         NSEventMaskRightMouseDown|NSEventMaskScrollWheel|NSEventMaskMouseMoved handler:^(NSEvent *event) {
         if (event.type==NSEventTypeMouseMoved && !panel.motion && !panel.trash) [panel place];
-        if (!working || panel.trash || !event.CGEvent ||
+        if ((!working && !streaming) || panel.trash || !event.CGEvent ||
             CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUnixProcessID)==getpid()) return;
         abortTurn(@"已接管，任务取消。");
     }];
@@ -394,6 +441,7 @@ static NSString *approvalKeys(void) {
     NSTimer *timer = [NSTimer timerWithTimeInterval:0.08 repeats:YES block:^(NSTimer *t) {
         (void)t;
         panel.send(Tick, NULL);
+        videoTick();
         BOOL signal = panel.voice.hearing;
         if (signal != panel.companion.hearing) {
             panel.companion.hearing = signal;
@@ -476,7 +524,7 @@ void air_render(const char *mode, const char *text, bool idle, bool locked) {
         panel.configured = YES;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!panel.idle || [panel.response hasPrefix:@"已停止"]) return;
-            if (!panel.noMic) [panel resume];
+            if (![NSProcessInfo.processInfo.arguments containsObject:@"--settings"] && !panel.noMic) [panel resume];
         });
     }
 #endif

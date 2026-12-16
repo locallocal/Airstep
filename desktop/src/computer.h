@@ -1,7 +1,9 @@
 // All task decisions come from the visual model. The client owns permission,
 // observation freshness, interruption, target identity and the delete gate.
 static NSUInteger turnID;
-static BOOL working;
+static BOOL working, speculative, speechFinal, earlySent, waitForFinal, feedbackReady;
+static NSString *spoken, *submitted;
+static NSUInteger revision;
 static NSData *baseline, *candidate;
 static CGDirectDisplayID turnDisplay;
 static pid_t observedPID;
@@ -15,8 +17,13 @@ static void timing(const char *name, double start) {
         fprintf(stderr,"computer_use %s_ms=%.2f\n",name,1000*(uptime()-start));
 }
 
+#import "stream.h"
 static void invalidateTurn(void) {
+    endMedia();
     ++turnID;
+    revision++;
+    spoken = submitted = nil;
+    speculative = speechFinal = earlySent = waitForFinal = feedbackReady = NO;
     working = NO;
     panel.trash = nil;
     baseline = candidate = nil;
@@ -27,6 +34,7 @@ static void invalidateTurn(void) {
 }
 
 static void abortTurn(NSString *reason) {
+    panel.handled = YES;
     invalidateTurn();
     panel.send(AbortTask,NULL);
     [panel caption:reason];
@@ -73,6 +81,17 @@ static void observeFrame(NSString *goal) {
     if (addressBar(observedField,observedWindow)) focus = @"address";
     else if (observedField && [@[@"AXTextField",@"AXTextArea"] containsObject:axValue(observedField,kAXRoleAttribute)]) focus = @"text";
 #endif
+    BOOL partial = goal.length && !speechFinal;
+    NSString *extension = nil;
+    if (goal.length) {
+        submitted = goal;
+        speculative = partial;
+        waitForFinal = NO;
+    } else if (earlySent) {
+        extension = spoken;
+        earlySent = NO;
+        speculative = NO;
+    }
     id snapshot = screen.frame;
     NSUInteger token = turnID;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
@@ -82,7 +101,9 @@ static void observeFrame(NSString *goal) {
                 properties:@{NSImageCompressionFactor:@0.68}];
             NSString *packet = nil;
             if (jpg && jpg.length<=1500000) {
-                NSDictionary *data = @{@"goal":goal, @"focus":focus, @"jpeg":[jpg base64EncodedStringWithOptions:0]};
+                NSMutableDictionary *data = [@{@"goal":goal, @"partial":@(partial),
+                    @"focus":focus, @"jpeg":[jpg base64EncodedStringWithOptions:0]} mutableCopy];
+                if (extension) data[@"finalGoal"] = extension;
                 NSData *json = [NSJSONSerialization dataWithJSONObject:data options:NSJSONWritingWithoutEscapingSlashes error:nil];
                 packet = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
             }
@@ -114,7 +135,10 @@ static void checkFeedback(void) {
             settleAt = uptime()+.040;
         } else if (uptime()>=settleAt) {
             candidate = nil;
-            observeFrame(@"");
+            if (earlySent && !speechFinal) {
+                feedbackReady = YES;
+                [panel caption:@"正在听后半句…"];
+            } else observeFrame(@"");
             return;
         }
     } else candidate = nil;
@@ -151,12 +175,26 @@ static void launched(void *context, bool sent) {
 void air_perform(const char *step) {
     timing("request_to_action",sentAt);
     NSString *line = [NSString stringWithUTF8String:step];
+    if (working && speculative && ([line isEqual:@"wait -"] || ![spoken isEqual:submitted])) {
+        // Discard a late proposal. Never apply it to an edited utterance.
+        waitForFinal = YES;
+        if (speechFinal) observeFrame(spoken);
+        else [panel caption:@"正在听…"];
+        return;
+    }
     NSRange split = [line rangeOfString:@" "];
     if (!working || !panel.voice.active || !sameTarget() || split.location==NSNotFound) {
         abortTurn(@"目标窗口或画面已变化，未执行。"); return;
     }
     NSString *action = [line substringToIndex:split.location];
     NSString *value = [line substringFromIndex:split.location+1];
+    if (speculative) {
+        if (![@[@"open",@"location",@"scroll"] containsObject:action]) {
+            abortTurn(@"等待完整指令。"); return;
+        }
+        earlySent = YES;
+        timing("partial_to_dispatch",finalAt);
+    }
     if (![action isEqual:@"enter"]) clearTyped();
     actionAt = uptime();
     afterStamp = mach_absolute_time();

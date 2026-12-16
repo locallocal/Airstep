@@ -85,7 +85,7 @@ extern "C" fn timer(_: P) -> I { dispatch(None); 1 }
 
 unsafe extern "C" fn clicked(_: P, action: P) {
     match action as usize {
-        2 => dispatch(Some(Event::Resume)),
+        2 if SETTINGS.is_null() || gtk_widget_get_visible(SETTINGS)==0 => dispatch(Some(Event::Resume)),
         3 => { dispatch(Some(Event::Full)); gtk_widget_set_visible(WINDOW, 0); }
         4 => dispatch(Some(Event::Stop)),
         5 => { dispatch(Some(Event::Collapse)); gtk_widget_set_visible(WINDOW, 0); }
@@ -112,7 +112,7 @@ unsafe extern "C" fn key(_: P, event: P, _: P) -> I {
     if gdk_event_get_keyval(event, &mut value) != 0 {
         match value {
             0xff1b => dispatch(Some(Event::Escape)),
-            0xffc6 => dispatch(Some(Event::Resume)),
+            0xffc6 => clicked(null_mut(),2usize as P),
             0xffc7 => dispatch(Some(Event::Unlock)),
             _ => return 0,
         }
@@ -209,5 +209,110 @@ pub fn run() -> io::Result<()> {
         }
         gtk_main();
         Ok(())
+    }
+}
+
+extern "C" {
+    fn gtk_entry_new() -> P;
+    fn gtk_entry_set_text(widget:P, value:S);
+    fn gtk_entry_get_text(widget:P) -> S;
+    fn gtk_entry_set_max_length(widget:P, length:I);
+    fn gtk_combo_box_text_new() -> P;
+    fn gtk_combo_box_text_append_text(widget:P, value:S);
+    fn gtk_combo_box_set_active(widget:P, index:I);
+    fn gtk_combo_box_get_active(widget:P) -> I;
+    fn gtk_check_button_new_with_label(value:S) -> P;
+    fn gtk_toggle_button_get_active(widget:P) -> I;
+    fn gtk_toggle_button_set_active(widget:P, value:I);
+    fn gtk_button_new_with_label(value:S) -> P;
+    fn gtk_widget_set_sensitive(widget:P, value:I);
+}
+
+static mut SETTINGS:P = null_mut();
+static mut PROVIDER:P = null_mut();
+static mut FIELDS:[P;4] = [null_mut();4];
+static mut SHARE:P = null_mut();
+static mut NOTICE:P = null_mut();
+static mut VERSION:u64 = 0;
+
+unsafe extern "C" fn select_service(_:P, _:P) {
+    let local = gtk_combo_box_get_active(PROVIDER)==0;
+    gtk_widget_set_sensitive(SHARE, (!local) as I);
+    gtk_toggle_button_set_active(SHARE, 0);
+    gtk_widget_set_sensitive(FIELDS[1], local as I);
+    for i in 0..2 { gtk_entry_set_text(FIELDS[i],c("").as_ptr()); }
+}
+
+unsafe extern "C" fn hide_settings(_:P, _:P) { gtk_widget_set_visible(SETTINGS,0); }
+unsafe extern "C" fn close_settings(_:P,_:P,_:P)->I { hide_settings(null_mut(),null_mut()); 1 }
+unsafe extern "C" fn save_settings(_:P,_:P) {
+    let Some((id,_))=state::SERVICES.get(gtk_combo_box_get_active(PROVIDER) as usize) else {return};
+    let text = |i:usize| std::ffi::CStr::from_ptr(gtk_entry_get_text(FIELDS[i])).to_string_lossy().into_owned();
+    let allow = gtk_toggle_button_get_active(SHARE);
+    let value = format!("{}|{id}|{}|{}|{}|{}|{allow}|{allow}|0",VERSION as u64,text(0),text(1),text(2),text(3));
+    dispatch(Some(Event::Configure(value)));
+}
+
+unsafe fn build_settings() {
+    SETTINGS=gtk_window_new(0);
+    gtk_window_set_title(SETTINGS,c("Airstep 设置").as_ptr());
+    gtk_window_set_position(SETTINGS, 1);
+    connect(SETTINGS,"delete-event",close_settings as P,null_mut());
+    let body=gtk_box_new(1,12);
+    gtk_container_set_border_width(body,24);
+    gtk_container_add(SETTINGS,body);
+    let label=|text:&str| {
+        let widget=gtk_label_new(c(text).as_ptr());
+        gtk_label_set_xalign(widget,0.);
+        widget
+    };
+    pack(body,label("模型与语音    ·    设置期间已暂停监听"),false);
+    PROVIDER=gtk_combo_box_text_new();
+    for (_,name) in state::SERVICES { gtk_combo_box_text_append_text(PROVIDER,c(name).as_ptr()); }
+    pack(body,PROVIDER,false);
+    for (i,title) in ["视觉模型","本机视觉端口","本机转写端口","转写模型"].iter().enumerate() {
+        let row=gtk_box_new(0,10);
+        let caption=label(title);
+        gtk_widget_set_size_request(caption,110,30);
+        pack(row,caption,false);
+        FIELDS[i]=gtk_entry_new();
+        gtk_entry_set_max_length(FIELDS[i],128);
+        pack(row,FIELDS[i],true);
+        pack(body,row,false);
+    }
+    connect(PROVIDER,"changed",select_service as P,null_mut());
+    pack(body,label("语音使用 arecord 与本机转写服务。Codex 模型名可留空。"),false);
+    SHARE=gtk_check_button_new_with_label(c("允许所选外部服务接收语音转写和全屏画面，可能计费").as_ptr());
+    pack(body,SHARE,false);
+    NOTICE=label("");
+    gtk_label_set_line_wrap(NOTICE,1);
+    gtk_label_set_max_width_chars(NOTICE,48);
+    pack(body,NOTICE,false);
+    let actions=gtk_box_new(0,12);
+    for (title,handler) in [("取消",hide_settings as P),("保存",save_settings as P)] {
+        let btn=gtk_button_new_with_label(c(title).as_ptr());
+        connect(btn,"clicked",handler,null_mut());
+        pack(actions,btn,true);
+    }
+    pack(body,actions,false);
+    gtk_widget_show_all(body);
+}
+
+pub fn settings(kind:&str, value:&str) {
+    unsafe {
+        if kind=="settings" {
+            let f:Vec<_>=value.split('|').collect();
+            if f.len()!=6 {return;}
+            if SETTINGS.is_null() {build_settings();}
+            VERSION=f[0].parse().unwrap_or(0);
+            gtk_combo_box_set_active(PROVIDER,state::SERVICES.iter().position(|s|s.0==f[1]).unwrap_or(0) as I);
+            select_service(null_mut(),null_mut());
+            for i in 0..4 { gtk_entry_set_text(FIELDS[i],c(f[i+2]).as_ptr()); }
+            gtk_label_set_text(NOTICE,c("仅本次运行有效。保存后请从托盘恢复监听。").as_ptr());
+            gtk_window_present(SETTINGS);
+        } else if !SETTINGS.is_null() {
+            if kind=="saved" {hide_settings(null_mut(),null_mut());}
+            else { gtk_label_set_text(NOTICE,c(value).as_ptr()); }
+        }
     }
 }

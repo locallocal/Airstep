@@ -206,11 +206,15 @@ pub fn run() -> io::Result<()> {
             let status = GetMessageW(&mut msg, null_mut(), 0, 0);
             if status < 0 { return Err(io::Error::last_os_error()); }
             if status == 0 { break; }
+            if !SETTINGS.is_null() && IsWindowVisible(SETTINGS)!=0 {
+                if msg.msg==0x100 && msg.wparam==27 { ShowWindow(SETTINGS,0); continue; }
+                if IsDialogMessageW(SETTINGS,&mut msg)!=0 {continue;}
+            }
             if msg.msg == 0x100 && (msg.lparam & (1<<30)) == 0 {
                 if msg.wparam == 27 { dispatch(Some(Event::Escape)); continue; }
                 if GetKeyState(17) < 0 {
                     match msg.wparam {
-                        0x52 => { dispatch(Some(Event::Resume)); continue; }
+                        0x52 if SETTINGS.is_null() || IsWindowVisible(SETTINGS)==0 => { dispatch(Some(Event::Resume)); continue; }
                         0x55 => { action(UNLOCK); continue; }
                         0x4d => { action(FULL); continue; }
                         0x51 => { action(QUIT); continue; }
@@ -223,5 +227,90 @@ pub fn run() -> io::Result<()> {
         }
         DestroyIcon(ICON);
         Ok(())
+    }
+}
+
+extern "system" {
+    fn GetWindowTextW(hwnd: Handle,text:*mut u16,len:i32)->i32;
+    fn EnableWindow(hwnd: Handle,enable:i32)->i32;
+    fn IsDialogMessageW(hwnd: Handle,msg:*mut Message)->i32;
+}
+static mut SETTINGS:Handle = null_mut();
+static mut VERSION:u64 = 0;
+unsafe fn field(n:i32)->Handle { GetDlgItem(SETTINGS,n) }
+unsafe fn select_service() {
+    let local=SendMessageW(field(1),0x147,0,0)==0;
+    EnableWindow(field(3),local as i32);
+    EnableWindow(field(4),(!local) as i32);
+    SendMessageW(field(4),0xf1,0,0);
+    for i in [2,3] { SetWindowTextW(field(i),wide("").as_ptr()); }
+}
+unsafe extern "system" fn settings_proc(hwnd:Handle,msg:u32,w:usize,l:isize)->isize {
+    match msg {
+        CLOSE => {ShowWindow(hwnd,0);}
+        COMMAND if w==0x10001 => select_service(),
+        COMMAND if w==7 => {ShowWindow(hwnd,0);}
+        COMMAND if w==6 => {
+            let Some((id,_))=state::SERVICES.get(SendMessageW(field(1),0x147,0,0) as usize) else {return 0};
+            let text=|n| {
+                let mut buf=[0u16;130];
+                let count=GetWindowTextW(field(n),buf.as_mut_ptr(),130);
+                String::from_utf16_lossy(&buf[..count as usize])
+            };
+            let allow=SendMessageW(field(4),0xf0,0,0);
+            let data=format!("{}|{id}|{}|{}|||{allow}|{allow}|0",VERSION as u64,text(2),text(3));
+            dispatch(Some(Event::Configure(data)));
+        }
+        _ => return DefWindowProcW(hwnd,msg,w,l),
+    }
+    0
+}
+unsafe fn build_settings()->bool {
+    let instance=GetModuleHandleW(null());
+    let name=wide("AirstepSettings");
+    let class=WindowClass {style:0,proc:settings_proc,extra:0,window_extra:0,instance,
+        icon:ICON,cursor:LoadCursorW(null_mut(),32512usize as *const u16),background:16usize as Handle,menu:null(),name:name.as_ptr()};
+    if RegisterClassW(&class)==0 {return false;}
+    SETTINGS=CreateWindowExW(0x10000,name.as_ptr(),wide("Airstep 设置").as_ptr(),0x00c80000,
+        (GetSystemMetrics(0)-540)/2,(GetSystemMetrics(1)-455)/2,540,455,null_mut(),null_mut(),instance,null_mut());
+    if SETTINGS.is_null() {return false;}
+    for (id,kind,title,x,y,width,height,style) in [
+        (11,"STATIC","模型与语音    ·    设置期间已暂停监听",24,22,465,24,0),
+        (1,"COMBOBOX","",24,58,474,280,0x210003),
+        (12,"STATIC","视觉模型",24,110,112,26,0),
+        (2,"EDIT","",145,105,353,28,0x810080),
+        (13,"STATIC","本机视觉端口",24,153,118,26,0),
+        (3,"EDIT","",145,148,353,28,0x812000),
+        (14,"STATIC","语音使用 Windows 默认听写语言。Codex 模型名可留空。",24,192,474,39,0),
+        (4,"BUTTON","允许外部服务接收语音转写和全屏画面，可能计费",24,237,474,30,0x10003),
+        (5,"STATIC","",24,280,474,56,0),
+        (7,"BUTTON","取消",292,349,98,34,0x10000),
+        (6,"BUTTON","保存",400,349,98,34,0x10001),
+    ] {
+        let h=CreateWindowExW(0,wide(kind).as_ptr(),wide(title).as_ptr(),0x50000000|style,
+            x,y,width,height,SETTINGS,id as Handle,instance,null_mut());
+        if h.is_null() {return false;}
+        SendMessageW(h,0x30,GetStockObject(17) as usize,1);
+        if kind=="EDIT" {SendMessageW(h,0xc5,128,0);}
+    }
+    for (_,title) in state::SERVICES { SendMessageW(field(1),0x143,0,wide(title).as_ptr() as isize); }
+    true
+}
+pub fn settings(kind:&str,value:&str) {
+    unsafe {
+        if kind=="settings" {
+            let f:Vec<_>=value.split('|').collect();
+            if f.len()!=6 || (SETTINGS.is_null() && !build_settings()) {return;}
+            VERSION=f[0].parse().unwrap_or(0);
+            SendMessageW(field(1),0x14e,state::SERVICES.iter().position(|s|s.0==f[1]).unwrap_or(0),0);
+            select_service();
+            for i in [2,3] {SetWindowTextW(field(i),wide(f[i as usize]).as_ptr());}
+            SetWindowTextW(field(5),wide("仅本次运行有效。保存后请按 Ctrl+R 恢复监听。").as_ptr());
+            ShowWindow(SETTINGS,5);
+            SetForegroundWindow(SETTINGS);
+        } else if !SETTINGS.is_null() {
+            if kind=="saved" {ShowWindow(SETTINGS,0);}
+            else {SetWindowTextW(field(5),wide(value).as_ptr());}
+        }
     }
 }
