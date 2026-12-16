@@ -152,6 +152,11 @@ try {
       .catch(async e => {console.error(await run('document.body.innerText'), errors); throw e; });
     assert.match(await run('document.querySelector("#log").textContent'), /第二屏/);
     console.log("PASS: browser approval, 4 fresh frame requests and verified plan (simulated driver/model)");
+    await run('document.querySelector("#listen").click(); window.silenced=false');
+    server.stdin.write("stop\n");
+    await until(() => run('document.querySelector("#state").textContent === "已停止。"'), "desktop stop");
+    assert(await run('rec.aborted && silenced && fake.getTracks()[0].readyState==="ended"'));
+    console.log("PASS: desktop pipe stop releases simulated microphone, speech and sharing");
   }
   assert.deepEqual(errors, []);
   console.log("PASS: layout, final transcripts, TTS, frame capture, cancellation and reset (simulated media)");

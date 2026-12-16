@@ -20,6 +20,7 @@ class Server(ThreadingHTTPServer):
         self.stt = stt
         self.session = Session(model, drive if enable_drive else None, auto)
         self.stop_id = 0
+        self.desktop_pipe = None
         self.info = {**capabilities(), "model": model.name if model else None,
                      "stt": bool(stt), "drive": enable_drive, "auto": auto, "tray": tray}
 
@@ -81,7 +82,11 @@ class Handler(BaseHTTPRequestHandler):
                 elif self.path == "/confirm":
                     result = app.session.confirm(body.get("ticket"))
                 elif self.path == "/stop":
-                    result = app.session.stop(body.get("clear") is True)
+                    clear = body.get("clear") is True
+                    if app.desktop_pipe:
+                        result = app.desktop_pipe.interrupt(clear, notify_panel=False)
+                    else:
+                        result = app.session.stop(clear)
                 else:
                     return self.send({}, 404)
         except (UnicodeError, json.JSONDecodeError, RecursionError):

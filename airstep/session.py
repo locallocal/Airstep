@@ -59,12 +59,14 @@ class Session:
                 self.digest = None
         return {"reply": "已停止。", "steps": [], "source": "stop"}
 
-    def ask(self, text, frame=None):
+    def ask(self, text, frame=None, *, expected_generation=None):
         if not isinstance(text, str):
             raise ValueError("请输入文字。")
         if normalize(text) in STOP:
             return self.stop()
         with self.lock:
+            if expected_generation is not None and expected_generation != self.generation:
+                raise ValueError("该请求已取消。")
             if self.active:
                 raise ValueError("请先停止当前操作。")
             self.generation += 1
