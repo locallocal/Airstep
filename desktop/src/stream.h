@@ -2,7 +2,14 @@
 static NSMutableData *lead;
 static BOOL streaming, streamingAudio, encoding;
 static NSUInteger mediaGeneration;
-static double videoAt;
+static double videoAt, encodeCost;
+static uint64_t latestAuthority, videoStamp;
+uint64_t air_video_stamp(void) {return videoStamp;}
+static BOOL decisionPicturesOnly;
+static void streamMetric(const char *metric, double value) {
+    if ([NSProcessInfo.processInfo.environment[@"AIRSTEP_TIMINGS"] isEqual:@"1"])
+        fprintf(stderr,"stream %s=%.2f\n",metric,value);
+}
 static NSData *lastVideo;
 static CGDirectDisplayID mediaDisplay;
 static BOOL safeMedia(void) {
@@ -48,20 +55,31 @@ static void beginMedia(BOOL final) {
         mediaDisplay = panel.screen.display;
         if (!safeMedia()) { lead = nil; return; }
         streaming = streamingAudio = YES;
-        videoAt = 0;
+        videoAt = encodeCost = 0;
+        latestAuthority = 0;
         panel.send(Media,"begin");
         sendPCM(lead);
         lead = nil;
     }
     if (final) { streamingAudio = NO; sendPCM(lead); lead = nil; }
 }
+@protocol AirFrameSource
+- (uint64_t)newest;
+@end
 static void videoTick(void) {
     if (!streaming) return;
     if (!safeMedia()) { [panel stopTask:nil]; return; }
-    if (encoding || uptime()<videoAt || !different(lastVideo,panel.screen.last)) return;
-    videoAt = uptime()+.5;
+    if (decisionPicturesOnly) return;
+    NSData *signature = panel.screen.last;
+    if (encoding || uptime()<videoAt || !signature ||
+        (lastVideo && !different(lastVideo,signature))) return;
+    // The capture loop stays independent of encoding and network pressure.
+    double started = uptime();
+    videoAt = started + MIN(1.5, MAX(streamingAudio ? .50 : .58, encodeCost*4));
+    uint64_t stamp = [panel.screen respondsToSelector:@selector(newest)] ?
+        [(id<AirFrameSource>)panel.screen newest] : 0;
+    if (stamp && stamp<=latestAuthority) return;
     encoding = YES;
-    lastVideo = panel.screen.last;
     id snapshot = panel.screen.frame;
     NSUInteger generation = mediaGeneration;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
@@ -73,7 +91,15 @@ static void videoTick(void) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (generation!=mediaGeneration) return;
                 encoding = NO;
-                if (line && safeMedia() && !different(lastVideo,panel.screen.last)) panel.send(Media,line.UTF8String);
+                double delay = uptime()-started;
+                encodeCost = .7*encodeCost+.3*delay;
+                streamMetric("background_encode_ms",1000*delay);
+                if (delay<.45 && (!stamp || stamp>latestAuthority) && line && safeMedia() && panel.screen.last && !different(signature,panel.screen.last)) {
+                    videoStamp = stamp;
+                    lastVideo = signature;
+                    panel.send(Media,line.UTF8String);
+                    streamMetric("background_sent",1);
+                }
             });
         }
     });

@@ -21,7 +21,7 @@ def stage(binary, output, system):
         target.parent.mkdir(parents=True, exist_ok=True)
         info = dict(CFBundleName="Airstep", CFBundleDisplayName="Airstep",
                     CFBundleIconFile="Airstep.icns", CFBundleIdentifier="local.airstep.rust.desktop",
-                    CFBundleVersion="0.6.0", CFBundleShortVersionString="0.6.0",
+                    CFBundleVersion="0.7.0", CFBundleShortVersionString="0.7.0",
                     CFBundleExecutable="Airstep", CFBundlePackageType="APPL",
                     NSMicrophoneUsageDescription="启动后监听语音。单独启用实时音画会将唤醒后的语音及最多 0.6 秒前置音频发送至 OpenAI。右键点菜单栏 A 停止。",
                     NSSpeechRecognitionUsageDescription="设备端实时转写。选择外部模型会发送唤醒指令的转写和画面。",

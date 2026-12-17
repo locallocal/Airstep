@@ -20,11 +20,13 @@ void (^sampleView)(NSView *, NSString *) = ^(NSView *view, NSString *name) {
 __block int stage = 0, ticks = 0, trials = 0;
 __block double started = 0;
 [NSTimer scheduledTimerWithTimeInterval:0.005 repeats:YES block:^(NSTimer *test) {
-    if (++ticks > 3800 || (stage>1 && stage<6 && !working && !(stage==2 && !trials && uptime()-started<.4))) { fprintf(stderr,"failed stage %d: %s\n",stage,panel.message.stringValue.UTF8String); exit(1); }
+    if (++ticks > 7500 || (stage>1 && stage<6 && !working && !(stage==2 && trials<2 && uptime()-started<.4))) { fprintf(stderr,"failed stage %d: %s\n",stage,panel.message.stringValue.UTF8String); exit(1); }
     if (stage==20 && preferences.window.visible) {
         [preferences.provider selectItemAtIndex:2];
         [preferences select:nil];
-        NSCAssert(preferences.audio.enabled, @"live audio requires separate grant");
+        NSCAssert(preferences.audio.enabled && !preferences.only.hidden, @"live audio requires separate grant");
+        NSCAssert([preferences.apiKey isKindOfClass:NSSecureTextField.class] &&
+                  !preferences.apiKey.hidden && !preferences.apiKey.stringValue.length, @"masked entry");
         sampleView(preferences.window.contentView,@"realtime.png");
         [preferences.provider selectItemAtIndex:1];
         [preferences select:nil];
@@ -54,9 +56,56 @@ __block double started = 0;
         NSCAssert([preferences.model.stringValue isEqual:@"fixture"] &&
             [preferences.port.stringValue isEqual:@"19999"],@"saved values");
         sampleView(preferences.window.contentView,@"local.png");
-        [preferences.window performClose:nil];
+        [preferences.provider selectItemAtIndex:3];
+        [preferences select:nil];
+        preferences.model.stringValue=@"fixture-vision";
+        preferences.apiKey.stringValue=@"dummy-offline-test";
+        preferences.consent.state=preferences.images.state=NSControlStateValueOn;
+        [preferences.save performClick:nil];
+        NSCAssert(!preferences.apiKey.stringValue.length,@"clear secure field on submit");
+        stage=24;
+        return;
+    }
+    if (stage==24 && !preferences.window.visible) {
+        NSCAssert([panel.mode containsString:@"外部"],@"cloud model after simulated vault write");
+        panel.send(Full,NULL);
+        stage=25;
+        return;
+    }
+    if (stage==25 && preferences.window.visible) {
+        NSCAssert(!preferences.apiKey.stringValue.length && !preferences.consent.state,@"never restore key or consent into UI");
+        preferences.consent.state=preferences.images.state=NSControlStateValueOn;
+        [preferences.save performClick:nil];
+        stage=26;
+        return;
+    }
+    if (stage==26 && !preferences.window.visible) {
+        puts("PASS secure AppKit field, simulated vault write, blank reuse, no key or consent echo");
+        panel.send(Full,NULL);
+        stage=27;
+        return;
+    }
+    if (stage==27 && preferences.window.visible) {
+        [preferences.provider selectItemAtIndex:2];
+        [preferences select:nil];
+        preferences.consent.state=preferences.images.state=preferences.only.state=NSControlStateValueOn;
+        [preferences.save performClick:nil];
+        stage=28;
+        return;
+    }
+    if (stage==28 && preferences.save.enabled) {
+        NSCAssert([preferences.status.stringValue containsString:@"原始语音"],@"must explicitly consent to audio");
+        preferences.audio.state=NSControlStateValueOn;
+        [preferences.save performClick:nil];
+        stage=29;
+        return;
+    }
+    if (stage==29 && !preferences.window.visible) {
+        NSCAssert(decisionPicturesOnly && [panel.mode containsString:@"Realtime"] && !panel.voice.active,
+                  @"shared OpenAI vault entry and decision pictures only");
+        puts("PASS Realtime shares OpenAI key in simulated vault, separate consent, optional stream disabled");
         [test invalidate];
-        puts("PASS native settings: realtime, Codex sharing gate, local save, reopen and cancel");
+        puts("PASS native settings: realtime, Codex sharing gate, local save and reopen");
         [panel quit:nil];
         return;
     }
@@ -138,6 +187,11 @@ __block double started = 0;
         submitted = @"助手打开浏览器";
         [panel recognize:@"助手打开文件夹" stage:Final];
         NSCAssert(!working && !simulatedOpenCount,@"revised goal replayed an action");
+        NSMutableData *base=[NSMutableData dataWithLength:192*108];
+        NSMutableData *motion=[base mutableCopy];
+        memset(motion.mutableBytes,50,10);
+        NSCAssert(different(base,motion) && !patchChanged(base,motion,CGRectMake(30,10,30,20)),@"background animation");
+        NSCAssert(patchChanged(base,motion,CGRectMake(0,0,15,3)),@"local change");
         puts("PASS stale partial rejected and correction after early dispatch stops the task");
         panel.voice.active = YES;
         if (![panel.mode hasPrefix:@"Computer Use"]) {
@@ -162,21 +216,34 @@ __block double started = 0;
         fixtureFrame(1);
         panel.handled = NO;
         started = uptime();
+        panel.voice.speechStart=started;
         if (!trials) {
             [panel recognize:@"打开浏览器" stage:Partial];
+        } else if (trials==1) {
+            [panel recognize:@"打开下载目录" stage:Partial];
         } else {
             [panel recognize:@"打开浏览器，给我搜索太空新闻" stage:Final];
             [panel recognize:@"打开浏览器" stage:Final];
         }
         stage=2;
-    } else if (stage==2 && simulatedOpenCount>trials) {
+    } else if (stage==2 && trials==1 && speculative && !speechFinal && sentAt && uptime()-sentAt>.045) {
+        [panel recognize:@"打开浏览器，给我搜索太空新闻" stage:Final];
+        puts("PASS final revision submitted without waiting for old response");
+    } else if (stage==2 && simulatedOpenCount>trials && completedSteps.count) {
         NSCAssert(simulatedOpenCount==trials+1 && simulatedPlace==7 && !simulatedURL, @"only model browser request");
         if (!trials) {
             NSCAssert(!speechFinal && earlySent,@"must dispatch before final");
             [panel recognize:@"打开浏览器，给我搜索太空新闻" stage:Final];
             puts("PASS partial -> model -> first navigation before final -> extended final");
         }
-        fixtureFrame(3);
+        if (trials==2) {
+            [panel takeOver];
+            NSCAssert(heldGoal && !working,@"takeover must stop");
+            fixtureFrame(3);
+            [panel continueTask:nil];
+            NSCAssert(working && !heldGoal,@"explicit resume with new frame");
+            puts("PASS takeover, fresh frame and explicit resume");
+        } else fixtureFrame(3);
         stage=3;
     } else if (stage>=3 && stage<=5 && simulatedDirect==trials*3+stage-2) {
         int expected[] = {6,5,7};
@@ -188,7 +255,7 @@ __block double started = 0;
         NSCAssert([panel.response containsString:@"模型判断"],@"missing visual verification %@",panel.response);
         printf("fixture trial=%d to_dispatch=%.2f to_verdict=%.2f ms\n",++trials,
             1000*(firstActionAt-started),1000*(uptime()-started));
-        if (trials<20) { stage=1; return; }
+        if (trials<30) { stage=1; return; }
         [test invalidate];
         puts("PASS synthetic transcript -> JPEG -> Rust -> loopback model fixture -> 4 simulated actions and 5 distinct frames -> verdict");
         [panel quit:nil];

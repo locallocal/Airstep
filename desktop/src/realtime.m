@@ -62,7 +62,12 @@ static int bridge(NSURLRequest *request) {
 
 int air_realtime(void) {
     @autoreleasepool {
-        NSString *key = NSProcessInfo.processInfo.environment[@"OPENAI_API_KEY"];
+        // A private pipe carries the key before any JSON messages. No argv or env secret.
+        char buffer[2050] = {0};
+        if (!fgets(buffer,sizeof buffer,stdin) || !strchr(buffer,'\n')) return 1;
+        buffer[strcspn(buffer,"\n")]=0;
+        NSString *key = [NSString stringWithCString:buffer encoding:NSASCIIStringEncoding];
+        memset_s(buffer,sizeof buffer,0,sizeof buffer);
         if (!key.length || [key rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location!=NSNotFound) return 1;
         NSURL *url = [NSURL URLWithString:@"wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1"];
         NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];

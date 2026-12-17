@@ -1,13 +1,12 @@
 """One local app-server process. A fresh ephemeral thread per desktop task."""
 import json
-import os
 import queue
-import sys
 import re
 import subprocess
 import tempfile
 import threading
 import time
+from .timings import elapsed
 
 
 class CodexSession:
@@ -36,9 +35,12 @@ class CodexSession:
         self.sequence = 0
         self.thread = self.goal = None
         self.closed = threading.Event()
+        self.interrupted = threading.Event()
+        self.active = None
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
+        first_turn = None
         try:
             with self.proc.stdout as stream:
                 while not self.closed.is_set():
@@ -48,6 +50,16 @@ class CodexSession:
                     msg = json.loads(line)
                     if msg.get("method")=="mcpServer/startupStatus/updated" and msg["params"].get("status") in ("ready","starting"):
                         break
+                    if msg.get("method")=="item/agentMessage/delta":
+                        # The reader may see the first token before turn/start's
+                        # reply has been consumed. Preserve ordering, not text.
+                        params = msg["params"]
+                        turn = (params.get("threadId"),params.get("turnId"))
+                        if first_turn!=turn and params.get("delta"):
+                            first_turn=turn
+                            self.messages.put_nowait(dict(method="first",params=dict(
+                                threadId=turn[0],turnId=turn[1],at=time.monotonic())))
+                        continue
                     if "id" in msg or msg.get("method") in (
                             "turn/completed", "item/completed", "item/started"):
                         self.messages.put_nowait(msg)
@@ -93,18 +105,28 @@ class CodexSession:
     def rpc(self, method, **params):
         start = time.monotonic()
         self.sequence += 1
-        self._write(dict(method=method, params=params, id=self.sequence))
-        while True:
-            message = self._next()
-            if message.get("id")==self.sequence:
-                if os.getenv("AIRSTEP_TIMINGS")=="1":
-                    print(f"codex {method}_ms={(time.monotonic()-start)*1000:.2f}",file=sys.stderr,flush=True)
-                return message["result"]
+        status="error"
+        try:
+            self._write(dict(method=method,params=params,id=self.sequence))
+            while True:
+                message=self._next()
+                if message.get("id")==self.sequence:
+                    status="ok"
+                    return message["result"]
+        finally:
+            elapsed("codex_"+method.replace("/","_"),start,status)
+
+    def interrupt(self):
+        self.interrupted.set()
+        try:
+            self.messages.put_nowait({"method":"revise"})
+        except queue.Full:
+            self.close()
 
     def prepare(self, instructions, task=None):
         self.deadline = time.monotonic()+(25 if task else 15)
         if not self.sequence:
-            self.rpc("initialize", clientInfo=dict(name="airstep", version="0.6.0"))
+            self.rpc("initialize", clientInfo=dict(name="airstep", version="0.7.0"))
             self._write(dict(method="initialized", params={}))
             if not self.model:
                 models = self.rpc("model/list")["data"]
@@ -118,17 +140,44 @@ class CodexSession:
             self.thread = start["thread"]["id"]
         self.goal = task
 
-    def decide(self, task, instructions, detail, image):
+    def decide(self, task, instructions, detail, image, valid=lambda:True, captured=0):
+        self.interrupted.clear()
+        setup=time.monotonic()
         self.prepare(instructions,task)
+        elapsed("codex_thread_ready",setup)
+        if not valid():
+            raise InterruptedError
+        self.first=None
+        self.captured=captured
+        self.started=time.monotonic()
         turn = self.rpc("turn/start", threadId=self.thread, effort="none", input=[
             {"type":"text","text":detail}, {"type":"image","url":image}])["turn"]["id"]
+        self.active=turn
+        cancelling=False
         answer = None
         while True:
+            if not cancelling and (self.interrupted.is_set() or not valid()):
+                cancelling=True
+                self.deadline=min(self.deadline,time.monotonic()+3)
+                self.sequence+=1
+                self._write(dict(id=self.sequence,method="turn/interrupt",
+                                 params=dict(threadId=self.thread,turnId=turn)))
             event = self._next()
             params = event.get("params", {})
             if params.get("threadId")!=self.thread:
                 continue
+            if event["method"]=="first" and params.get("turnId")==turn and not cancelling:
+                self.first=params["at"]
+                elapsed("ttft",self.started,end=self.first)
+                if self.captured:
+                    elapsed("capture_to_first_accepted_token",self.captured,end=self.first)
+                continue
             if event["method"]=="turn/completed" and params["turn"]["id"]==turn:
+                self.active=None
+                if cancelling or not valid():
+                    raise InterruptedError
+                if self.first:
+                    elapsed("decode",self.first)
                 if params["turn"]["status"]!="completed" or not answer:
                     raise ValueError("Codex 未完成决策，请检查模型、网络和额度。")
                 return answer
@@ -140,4 +189,7 @@ class CodexSession:
             if item["type"]=="agentMessage" and event["method"]=="item/completed":
                 if answer is not None or len(item["text"])>8192:
                     raise ValueError("Codex 返回了多个动作或内容过长。")
+                if not self.first:
+                    self.first=time.monotonic()
+                    elapsed("first_complete_message",self.started)
                 answer = item["text"]

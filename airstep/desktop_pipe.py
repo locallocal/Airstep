@@ -35,8 +35,11 @@ class DesktopPipe:
             self.busy = False
             self._send("service", self.profile())
 
-    def interrupt(self, clear=False, notify_panel=True):
+    def interrupt(self, clear=False, notify_panel=True, number=None):
         with self.guard:
+            if number is not None:
+                # A stop may have overtaken an unsent observation in the native queue.
+                self.number = max(self.number,number)
             self.turn = self.pending = None
             self.busy = False
             result = self.server.session.stop(clear)
@@ -48,7 +51,7 @@ class DesktopPipe:
     def profile(self):
         return str(self.server.info["profile"]) + ":" + self.server.info["provider"] + ("+vision" if self.server.info["images"] else "")
 
-    def _computer(self, number, mode, packet, generation):
+    def _computer(self, number, mode, packet, generation, ticket):
         session = self.server.session
         turn = None
         try:
@@ -65,6 +68,8 @@ class DesktopPipe:
                 data = json.loads(packet)
                 if data["goal"]:
                     turn = Computer(model, data["goal"], "Darwin")
+                    if "resumeSteps" in data:
+                        turn.resume(data["resumeSteps"])
                 else:
                     with self.guard:
                         turn = self.turn if number == self.number else None
@@ -72,7 +77,11 @@ class DesktopPipe:
                         raise ValueError("该操作已取消。")
                     if "finalGoal" in data:
                         turn.finish_goal(data["finalGoal"])
-                result = turn.decide(data["jpeg"], data.get("focus","unknown"), data.get("partial",False))
+                with self.guard:
+                    if number!=self.number or not self.busy:
+                        return
+                result = turn.decide(data["jpeg"],data.get("focus","unknown"),data.get("partial",False),
+                                     ticket=ticket,frame=data.get("frame",0),captured=data.get("captureTime",0))
             else:
                 from .portable import execute
                 result = execute(session, model, packet, generation)
@@ -110,6 +119,12 @@ class DesktopPipe:
             self._send("approval" if ticket else "result", text)
 
     def dispatch(self, line):
+        if line.startswith("stop\t"):
+            number = line[5:]
+            if not number.isascii() or not number.isdigit() or len(number)>20:
+                return False
+            self.interrupt(number=int(number))
+            return True
         if line in ("quit", "stop"):
             self.interrupt(clear=line == "quit")
             return line != "quit"
@@ -121,10 +136,15 @@ class DesktopPipe:
                 values[2] = getattr(self.server.session.model, "selected", values[2])
                 self._send("settings", "|".join("" if v is None else str(v) for v in values))
             return True
-        if line.startswith("configure\t"):
+        if line.startswith(("prepare\t","configure\t")):
             try:
-                version, kind, name, port, stt, speech, images, consent, audio = line[10:].split("|")
-                if any(f not in ("0","1") for f in (images,consent,audio)) or len(line)>512:
+                action, payload = line.split("\t",1)
+                form, sep, credential = payload.partition("\t")
+                preflight = action=="prepare"
+                if (preflight and sep) or len(credential)>2048 or any(not 33<=ord(c)<=126 for c in credential):
+                    raise ValueError("API Key 格式无效。")
+                version, kind, name, port, stt, speech, images, consent, audio = form.split("|")
+                if any(f not in ("0","1") for f in (images,consent,audio)) or len(form)>500:
                     raise ValueError
                 data = dict(provider=kind, model=name, modelPort=int(port) if port else None,
                             sttPort=int(stt) if stt else None, sttName=speech,
@@ -133,9 +153,13 @@ class DesktopPipe:
                     raise ValueError("请确认外部服务会收到语音转写及全屏画面。")
                 if kind in ("deepseek","claude"):
                     raise ValueError("原生操作需要支持图像的服务。")
-                self.server.configure(data, version, native_audio=audio=="1")
+                scope = self.server.configure(data, version, native_audio=audio=="1",
+                                              credential=credential or None, preflight=preflight)
                 with self.guard:
-                    self._send("saved", stt+"|"+speech)
+                    if preflight:
+                        self._send("prepared", form+"|"+scope)
+                    else:
+                        self._send("saved", stt+"|"+speech)
             except (ValueError, OverflowError) as exc:
                 with self.guard:
                     error = str(exc)
@@ -153,6 +177,17 @@ class DesktopPipe:
                     model.media(payload)
             return True
         fields = line.split("\t", 2)
+        if fields[0]=="revise" and len(fields)==2 and fields[1].isascii() and fields[1].isdigit():
+            with self.guard:
+                if self.closed or int(fields[1])<=self.number:
+                    return False
+                self.number = int(fields[1])
+                self.turn = self.pending = None
+                was_busy,self.busy = self.busy,False
+                model=self.server.session.model
+                if was_busy and hasattr(type(model),"supersede"):
+                    model.supersede()
+            return True
         with self.guard:
             if self.closed:
                 return False
@@ -166,7 +201,8 @@ class DesktopPipe:
                 self.number = number
                 self.busy = True
                 self.pending = None
-                threading.Thread(target=self._computer, args=(number, fields[0], fields[2], session.generation),
+                ticket = session.model.stamp() if hasattr(type(session.model),"stamp") else None
+                threading.Thread(target=self._computer, args=(number, fields[0], fields[2], session.generation,ticket),
                                  daemon=True).start()
                 return True
             if fields[0] == "ask" and len(fields) == 3:
@@ -220,6 +256,7 @@ def serve(server, *, web=False):
             line = sys.stdin.readline(2100000)
             if not line.endswith("\n") or not pipe.dispatch(line.rstrip("\r\n")):
                 break
+            del line
     finally:
         pipe.closed = True
         server.session.stop(clear=True)

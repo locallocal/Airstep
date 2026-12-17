@@ -7,6 +7,9 @@ import subprocess
 import sys
 import threading
 import uuid
+from collections import deque
+from time import monotonic
+from .timings import count, elapsed
 
 from .computer import SYSTEM
 from .providers import LocalModel
@@ -18,48 +21,123 @@ def packet(kind, **fields):
     return {"type":kind, **fields}
 
 
+class Decision:
+    def __init__(self, detail, image):
+        self.detail, self.image = detail, image
+        self.reply = queue.Queue()
+        self.tag = uuid.uuid4().hex
+        self.response_id = self.item = None
+        self.queued = monotonic()
+        self.started = self.first = self.cancelled = None
+        self.cancel_sent = False
+
+
 class Stream:
-    """One writer, one reader. No reconnect/replay within a task."""
+    """Serialize audio and goals, keep one optional frame, prioritize cancellation."""
     def __init__(self, proc):
         self.proc = proc
-        self.audio = 0
-        self.items = []
-        self.lock = threading.Lock()
-        self.ready = threading.Event()
-        self.closed = threading.Event()
-        self.waiting = None
-        self.out = queue.Queue(96)
-        self.frames = []
-        self.media = 0
+        self.audio = self.media = self.epoch = 0
+        self.frames, self.items = [], []
+        self.retired = deque(maxlen=16)
+        self.cv = threading.Condition()
+        self.ready, self.closed = threading.Event(), threading.Event()
+        self.waiting = self.video = None
+        self.authority = self.latest = 0
+        self.ordered = deque()
+        self.next_video = self.cost = 0
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._write, daemon=True).start()
 
     def close(self):
-        self.closed.set()
-        self.ready.set()
+        with self.cv:
+            if self.closed.is_set():
+                return
+            self.closed.set()
+            self.ready.set()
+            if self.waiting:
+                self.waiting.reply.put(None)
+                self.waiting = None
+            for kind, data in self.ordered:
+                if kind=="ask":
+                    data.reply.put(None)
+            self.ordered.clear()
+            self.video = None
+            self.cv.notify_all()
         if self.proc.poll() is None:
             self.proc.kill()
-        with self.lock:
-            pending, self.waiting = self.waiting, None
-        if pending:
-            pending.put(None)
-        try:
-            self.out.put_nowait(None)
-        except queue.Full:
-            pass
+
+    def supersede(self):
+        with self.cv:
+            self.epoch += 1
+            self.video = None
+            for job in list(self.ordered):
+                if job[0]=="ask":
+                    self.ordered.remove(job)
+                    job[1].reply.put(None)
+            if self.waiting and not self.waiting.cancelled:
+                self.waiting.cancelled = monotonic()
+                self.waiting.reply.put(None)
+            self.cv.notify_all()
 
     def enqueue(self, message):
-        if self.closed.is_set():
-            raise ValueError(FAILED)
-        try:
-            self.out.put_nowait(message)
-        except queue.Full:
-            self.close()
-            raise ValueError("实时连接积压，已停止。") from None
+        kind, value = message
+        with self.cv:
+            if self.closed.is_set():
+                raise ValueError(FAILED)
+            if kind=="v":
+                stamp, image = value if isinstance(value,tuple) else (0,value)
+                if stamp and stamp<=max(self.authority,self.latest):
+                    count("video_duplicate")
+                    return
+                if self.video:
+                    count("video_replaced")
+                self.latest = stamp
+                self.video = monotonic(),stamp,image
+            else:
+                if len(self.ordered)>=96:
+                    self.close()
+                    raise ValueError("实时连接积压，已停止。")
+                if kind in ("ask","end"):
+                    if self.video:
+                        count("video_superseded")
+                    self.video = None
+                self.ordered.append(message)
+            self.cv.notify_all()
+
+    def _next(self):
+        with self.cv:
+            while not self.closed.is_set():
+                now = monotonic()
+                pending = self.waiting
+                delay = 180
+                if pending and pending.cancelled:
+                    delay = 3-(now-pending.cancelled)
+                    if delay<=0:
+                        count("cancel_timeout")
+                        return
+                    if pending.response_id and not pending.cancel_sent:
+                        pending.cancel_sent=True
+                        return "cancel",pending.response_id
+                if self.ordered:
+                    kind, value = self.ordered[0]
+                    if kind not in ("ask","end") or pending is None:
+                        self.ordered.popleft()
+                        if kind=="ask":
+                            self.waiting = value
+                        return kind,value
+                elif self.video:
+                    if now>=self.next_video:
+                        video,self.video = self.video,None
+                        return "v",video
+                    delay = min(delay,self.next_video-now)
+                if not self.cv.wait(timeout=delay) and delay==180:
+                    return
 
     def _send(self, event):
-        self.proc.stdin.write(json.dumps(event,ensure_ascii=False,separators=(",",":")).encode()+b"\n")
+        data = json.dumps(event,ensure_ascii=False,separators=(",",":")).encode()+b"\n"
+        self.proc.stdin.write(data)
         self.proc.stdin.flush()
+        count("wire_bytes",len(data))
 
     def _write(self):
         try:
@@ -71,11 +149,15 @@ class Stream:
             if not self.ready.wait(12):
                 return
             while not self.closed.is_set():
-                job = self.out.get(timeout=180)
-                if job is None or self.closed.is_set():
+                job = self._next()
+                if not job:
                     break
                 kind, value = job
-                if kind=="a":
+                if kind=="cancel":
+                    self._send(packet("response.cancel",response_id=value))
+                elif kind=="delete":
+                    self._send(packet("conversation.item.delete",item_id=value))
+                elif kind=="a":
                     self.media += 1
                     if self.media>1250:
                         break
@@ -85,36 +167,40 @@ class Stream:
                     self.audio += len(buf)
                     self._send(packet("input_audio_buffer.append",audio=value))
                 elif kind=="v":
+                    queued,stamp,image = value
+                    if monotonic()-queued>.45 or (stamp and stamp<=self.authority):
+                        count("video_expired")
+                        continue
                     if len(self.frames)>=4:
                         old = self.frames.pop(0)
-                        with self.lock:
+                        with self.cv:
                             self.items.remove(old)
                         self._send(packet("conversation.item.delete",item_id=old))
-                    image = packet("input_image",image_url="data:image/jpeg;base64,"+value)
-                    self.frames.append(self._item([image]))
+                    start = monotonic()
+                    elapsed("video_queue_to_send",queued)
+                    self.frames.append(self._item([packet("input_image",image_url="data:image/jpeg;base64,"+image)]))
+                    self.cost = .65*self.cost+.35*(monotonic()-start)
+                    self.next_video = start+min(1.5,max(.5,self.cost*4))
+                    count("video_sent")
                 elif kind=="ask":
-                    detail, image, answer = value
-                    with self.lock:
-                        if self.waiting or self.closed.is_set():
-                            break
-                        self.waiting = answer
+                    elapsed("decision_queue",value.queued)
                     if self.audio>=4800:
                         self._send(packet("input_audio_buffer.commit"))
                         self.audio = 0
-                    self._item([packet("input_text",text=detail), packet("input_image",image_url=image)])
-                    self._send(packet("response.create", response={"output_modalities":["text"],
-                                                                 "max_output_tokens":512}))
+                    value.item = self._item([packet("input_text",text=value.detail),
+                                             packet("input_image",image_url=value.image)])
+                    value.started = monotonic()
+                    self._send(packet("response.create",response={"output_modalities":["text"],
+                        "metadata":{"airstep_request":value.tag},"max_output_tokens":512}))
                 elif kind=="end":
-                    with self.lock:
-                        if self.waiting:
-                            break
+                    with self.cv:
                         items,self.items = self.items,[]
                     self._send(packet("input_audio_buffer.clear"))
                     for key in items:
                         self._send(packet("conversation.item.delete",item_id=key))
                     self.audio = self.media = 0
                     self.frames.clear()
-        except (OSError, ValueError, queue.Empty):
+        except (OSError, ValueError):
             pass
         finally:
             self.close()
@@ -122,10 +208,62 @@ class Stream:
 
     def _item(self, content):
         key = "as_" + uuid.uuid4().hex[:20]
-        with self.lock:
+        with self.cv:
             self.items.append(key)
         self._send(packet("conversation.item.create",item=dict(id=key,type="message",role="user",content=content)))
         return key
+
+    def _response(self, event):
+        # Called under cv. Never let a late response complete the next request.
+        kind = event["type"]
+        response = event.get("response",{})
+        rid = response.get("id") or event.get("response_id")
+        if not isinstance(rid,str) or not rid:
+            raise ValueError
+        if rid in self.retired:
+            return
+        req = self.waiting
+        if not req or not req.started:
+            raise ValueError
+        if kind=="response.created":
+            if req.response_id or response["metadata"]["airstep_request"]!=req.tag:
+                raise ValueError
+            req.response_id=rid
+            self.cv.notify_all()
+            return
+        if rid!=req.response_id:
+            raise ValueError
+        if kind=="response.output_text.delta":
+            if not req.first and event.get("delta") and not req.cancelled:
+                req.first = monotonic()
+                elapsed("ttft",req.started)
+                if req.captured:
+                    elapsed("capture_to_first_accepted_token",req.captured)
+            return
+        status = response["status"]
+        if req.cancelled:
+            if status not in ("completed","cancelled"):
+                raise ValueError
+            elapsed("cancel_to_retired",req.cancelled,status)
+            self.items.remove(req.item)
+            for item in [req.item]+[x["id"] for x in response.get("output",[])]:
+                self.ordered.appendleft(("delete",item))
+        else:
+            if status!="completed":
+                raise ValueError
+            messages = [i for i in response["output"] if i["type"]!="reasoning"]
+            if len(messages)!=1 or messages[0]["type"]!="message":
+                raise ValueError
+            parts = messages[0]["content"]
+            if len(parts)!=1 or parts[0]["type"]!="output_text" or len(parts[0]["text"])>8192:
+                raise ValueError
+            self.items.append(messages[0]["id"])
+            if req.first:
+                elapsed("decode",req.first)
+            req.reply.put(parts[0]["text"])
+        self.retired.append(rid)
+        self.waiting = None
+        self.cv.notify_all()
 
     def _read(self):
         try:
@@ -140,53 +278,46 @@ class Stream:
                         if session["output_modalities"]!=["text"] or session["audio"]["input"]["turn_detection"] is not None:
                             break
                         self.ready.set()
-                    if kind=="input_audio_buffer.committed":
-                        with self.lock:
+                    with self.cv:
+                        if kind=="input_audio_buffer.committed":
                             self.items.append(data["item_id"])
-                    if kind=="response.done":
-                        response = data["response"]
-                        if response["status"]!="completed":
-                            break
-                        messages = [i for i in response["output"] if i["type"]!="reasoning"]
-                        if len(messages)!=1 or messages[0]["type"]!="message":
-                            break
-                        parts = messages[0]["content"]
-                        if len(parts)!=1 or parts[0]["type"]!="output_text" or len(parts[0]["text"])>8192:
-                            break
-                        with self.lock:
-                            if not self.waiting or self.closed.is_set():
-                                break
-                            self.items.append(messages[0]["id"])
-                            self.waiting.put(parts[0]["text"])
-                            self.waiting = None
-        except (ValueError, KeyError, TypeError, OSError):
+                        elif kind in ("response.created","response.output_text.delta","response.done"):
+                            self._response(data)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError):
             pass
         finally:
             self.close()
             self.proc.wait()
 
-    def decide(self, detail, image):
-        response = queue.Queue()
-        self.enqueue(("ask",(detail,image,response)))
+    def decide(self, detail, image, *, stamp=0, epoch=None, captured=0):
+        req = Decision(detail,image)
+        req.captured=captured
+        with self.cv:
+            if epoch is not None and epoch!=self.epoch:
+                raise ValueError("旧指令已取消。")
+            self.authority=max(self.authority,stamp)
+            self.enqueue(("ask",req))
         try:
-            answer = response.get(timeout=25)
+            answer = req.reply.get(timeout=25)
         except queue.Empty:
             self.close()
-            answer = None
+            raise ValueError("实时决策超时，已停止。") from None
         if not answer or self.closed.is_set():
-            raise ValueError(FAILED)
+            raise ValueError("旧指令已取消。" if req.cancelled else FAILED)
         return answer
 
 
 class Realtime(LocalModel):
     kind = "realtime"
 
-    def __init__(self):
+    def __init__(self, *, credential=None, preflight=False):
         super().__init__(None, "gpt-realtime-2.1")
         if sys.platform!="darwin" or not os.getenv("AIRSTEP_VISION"):
             raise ValueError("实时音画当前需要 macOS 原生应用。")
-        if not os.getenv("OPENAI_API_KEY"):
-            raise ValueError("需要已有 OPENAI_API_KEY，Codex 登录无法代替。")
+        self._credential = None if preflight else credential or os.getenv("OPENAI_API_KEY")
+        if not preflight and (not self._credential or len(self._credential)>2048 or
+                              any(not 33<=ord(c)<=126 for c in self._credential)):
+            raise ValueError("请填写有效的 OpenAI API Key，Codex 登录无法代替。")
         self.stream = None
         self.active = False
 
@@ -196,7 +327,9 @@ class Realtime(LocalModel):
                 try:
                     proc = subprocess.Popen([os.environ["AIRSTEP_VISION"],"--realtime-stdio"],
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                        env={"OPENAI_API_KEY":os.environ["OPENAI_API_KEY"]})
+                        env={})
+                    proc.stdin.write(self._credential.encode("ascii")+b"\n")
+                    proc.stdin.flush()
                     self.stream = Stream(proc)
                 except OSError:
                     self.cancel()
@@ -209,19 +342,30 @@ class Realtime(LocalModel):
                     self.stream.enqueue(("end",None))
                 elif data.startswith("a:") and len(data)<=64002:
                     self.stream.enqueue(("a",data[2:]))
-                elif data.startswith("v:/9") and len(data)<=2000002:
-                    if self.stream.out.qsize()<4:
-                        self.stream.enqueue(("v",data[2:]))
+                elif data.startswith("v:") and len(data)<=2000030:
+                    _, stamp, jpeg = data.split(":",2)
+                    if not stamp.isdigit() or not jpeg.startswith("/9"):
+                        raise ValueError
+                    self.stream.enqueue(("v",(int(stamp),jpeg)))
                 else:
                     self.cancel()
             except ValueError:
                 self.cancel()
 
-    def decide_desktop(self, task, instructions, detail, image):
+    def supersede(self):
+        if self.stream:
+            self.stream.supersede()
+
+    def stamp(self):
+        return (self.stream, self.stream.epoch) if self.stream else None
+
+    def decide_desktop(self, task, instructions, detail, image, *, ticket=None, frame=0, captured=0):
         stream = self.stream
         if not self.active or not stream:
             raise ValueError(FAILED)
-        return stream.decide(detail,image)
+        if not ticket or ticket[0] is not stream:
+            raise ValueError("旧指令已取消。")
+        return stream.decide(detail,image,epoch=ticket[1],stamp=frame,captured=captured)
 
     def complete(self, payload):
         raise ValueError("实时音画仅接受原生语音指令。")
@@ -233,5 +377,6 @@ class Realtime(LocalModel):
             self.stream = None
 
     def close(self):
+        self._credential = None
         self.cancel()
         super().close()

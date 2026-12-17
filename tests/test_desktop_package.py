@@ -30,7 +30,7 @@ class DesktopPackageTests(unittest.TestCase):
                         resources = package / "Contents/Resources"
                         info = plistlib.loads((package / "Contents/Info.plist").read_bytes())
                         self.assertTrue(info["LSUIElement"])
-                        self.assertEqual(info["CFBundleVersion"], "0.6.0")
+                        self.assertEqual(info["CFBundleVersion"], "0.7.0")
                         self.assertTrue(info["NSSpeechRecognitionUsageDescription"])
                         self.assertTrue(info["NSMicrophoneUsageDescription"])
                         icon = (resources / info["CFBundleIconFile"]).read_bytes()

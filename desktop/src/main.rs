@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod state;
+mod vault;
+mod outbox;
 #[cfg(any(not(target_os="macos"), test))]
 mod speech;
 #[cfg(target_os = "macos")]
@@ -25,7 +27,7 @@ use std::time::{Duration, Instant};
 
 struct App {
     child: Option<Child>,
-    input: Option<mpsc::SyncSender<String>>,
+    input: Option<std::sync::Arc<outbox::Outbox>>,
     replies: Receiver<String>,
     state: State,
     closing: bool,
@@ -103,11 +105,13 @@ impl App {
             .args(["-B", "-u", "-X", "utf8", "-m", "airstep", "--desktop-pipe"])
             .args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let mut stdin = child.stdin.take().unwrap();
-        let (input, commands) = mpsc::sync_channel::<String>(24);
+        let input = std::sync::Arc::new(outbox::Outbox::default());
+        let commands = input.clone();
         thread::spawn(move || {
-            for cmd in commands {
+            while let Some(cmd)=commands.take() {
                 if writeln!(stdin,"{cmd}").and_then(|_|stdin.flush()).is_err() { break; }
             }
+            commands.close();
         });
         let output = child.stdout.take().unwrap();
         let (sender, replies) = mpsc::channel();
@@ -129,8 +133,8 @@ impl App {
 
     fn write(&mut self, line: Option<String>) {
         if let (Some(cmd), Some(input)) = (line, self.input.as_mut()) {
-            if cmd == "stop" { self.stop_acks += 1; }
-            if input.try_send(cmd).is_err() {
+            if cmd.starts_with("stop\t") { self.stop_acks += 1; }
+            if !input.push(cmd) {
                 if let Some(child)=self.child.as_mut() { let _ = child.kill(); }
                 self.state.offline();
             }
@@ -139,6 +143,12 @@ impl App {
 
     fn update(&mut self, event: Option<Event>) -> bool {
         let now = Instant::now();
+        // Revoke the previous request before draining any late step.
+        if matches!(event, Some(Event::Revise)) {
+            let cmd=self.state.event(Event::Revise,now);
+            self.write(cmd);
+            return true;
+        }
         if matches!(event, Some(Event::Media(_))) {
             let cmd = self.state.event(event.unwrap(),now);
             self.write(cmd);
@@ -181,6 +191,9 @@ impl App {
                 changed = true;
             }
         }
+        let config = self.state.poll_vault();
+        changed |= self.state.form.is_some();
+        self.write(config);
         if let Some(cmd) = self.state.expire(now) {
             changed = true;
             self.write(Some(cmd));
@@ -215,6 +228,7 @@ impl Drop for App {
         if !self.closing {
             self.update(Some(Event::Quit));
         }
+        if let Some(q)=&self.input {q.close();}
         let Some(child) = self.child.as_mut() else { return; };
         for _ in 0..60 {
             if let Ok(Some(_)) = child.try_wait() { return; }

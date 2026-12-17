@@ -8,6 +8,8 @@ import re
 import subprocess
 import tempfile
 import threading
+from time import monotonic
+from .timings import elapsed
 from urllib.parse import urlsplit
 
 from .providers import LocalModel, _slots
@@ -115,20 +117,25 @@ def extract(kind, response):
 
 
 class CloudModel(LocalModel):
-    def __init__(self, kind, name, images):
+    def __init__(self, kind, name, images, *, credential=None, preflight=False):
         super().__init__(None, name)
         self.kind = kind
         self.images = images
         self.host, self.prefix, self.key = destination(kind)
-        if not os.environ.get(self.key):
-            raise ValueError(f"当前进程未提供 {self.key}。")
+        self._credential = credential
+        if not preflight and not (credential or os.environ.get(self.key)):
+            raise ValueError(f"请填写 API Key，或提供 {self.key}。")
         if kind == "gemini" and not re.fullmatch(r"[a-zA-Z0-9_.-]+", name):
             raise ValueError("请使用不含路径的 Gemini 模型名。")
         if kind == "deepseek" and images:
             raise ValueError("该适配器仅接受文字。")
 
+    def close(self):
+        self._credential = None
+        super().close()
+
     def complete(self, payload):
-        key = os.environ.get(self.key)
+        key = self._credential or os.environ.get(self.key)
         if not key or not re.fullmatch(r"[!-~]{1,8192}", key):
             raise ValueError("服务密钥缺失或含无效字符。")
         path, headers, data = request_for(self.kind, payload, key)
@@ -233,13 +240,25 @@ class CommandModel(LocalModel):
                 pass  # No user data or actions. Surface errors on the actual turn.
         threading.Thread(target=prepare, daemon=True).start()
 
-    def decide_desktop(self, task, instructions, detail, image):
-        return self._desktop_call(self.epoch, task, instructions, detail, image)
+    def stamp(self):
+        return self.epoch
 
-    def _desktop_call(self, epoch, task, instructions, detail, image):
+    def supersede(self):
+        with self.lock:
+            self.epoch+=1
+            if self.desktop and self.desktop.goal is not None:
+                self.desktop.interrupt()
+
+    def decide_desktop(self, task, instructions, detail, image, *, ticket=None, frame=0, captured=0):
+        return self._desktop_call(self.epoch if ticket is None else ticket,task,instructions,detail,image,captured)
+
+    def _desktop_call(self, epoch, task, instructions, detail, image, captured=0):
         from .codex_session import CodexSession
+        start=monotonic()
         if not self.images or not self.deciding.acquire(timeout=22 if task else 0):
+            elapsed("codex_lock_wait",start,"busy")
             raise ValueError("Codex 未开启图片或仍在处理上一个请求。")
+        elapsed("codex_lock_wait",start)
         link = None
         try:
             with self.lock:
@@ -247,14 +266,20 @@ class CommandModel(LocalModel):
                     raise ValueError("会话已取消。")
                 link = self.desktop
             if not link or link.closed.is_set():
-                link = CodexSession(self.binary, self.selected, cli_environment())
+                launched=monotonic()
+                try:
+                    link = CodexSession(self.binary,self.selected,cli_environment())
+                finally:
+                    elapsed("codex_process_start",launched,"ready" if link and not link.closed.is_set() else "failed")
                 with self.lock:
                     if epoch!=self.epoch:
                         raise ValueError("会话已取消。")
                     self.desktop = link
             if task is None:
                 return link.prepare(instructions)
-            return link.decide(task, instructions, detail, image)
+            return link.decide(task,instructions,detail,image,valid=lambda:epoch==self.epoch,captured=captured)
+        except InterruptedError:
+            raise ValueError("旧指令已取消。") from None
         except Exception:
             if link:
                 link.close()
@@ -333,7 +358,7 @@ class CommandModel(LocalModel):
             _slots.release()
 
 
-def connect(kind, name, images=False):
+def connect(kind, name, images=False, *, credential=None, preflight=False):
     if (not isinstance(kind, str) or kind not in {**CLI, **CLOUD}
             or not isinstance(name, str) or ((name or kind in CLOUD) and not NAME.fullmatch(name))
             or type(images) is not bool):
@@ -342,4 +367,4 @@ def connect(kind, name, images=False):
         if images and kind!="codex":
             raise ValueError("Claude Code 适配器只接收文字。")
         return CommandModel(kind, name, images)
-    return CloudModel(kind, name, images)
+    return CloudModel(kind, name, images, credential=credential, preflight=preflight)

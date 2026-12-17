@@ -44,6 +44,12 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("拦截", self.request("ask\t2\t删除文件"))
         self.assertIsNone(self.pipe.pending)
 
+    def test_stop_overtaking_buffered_observation_preserves_settings(self):
+        self.assertTrue(self.request("stop\t4").startswith("stopped\t4\t"))
+        self.assertTrue(self.request("settings").startswith("settings\t4\t"))
+        self.assertFalse(self.pipe.dispatch("observe\t4\told"))
+        self.assertFalse(self.pipe.dispatch("stop\tinvalid"))
+
     def test_confirmation_never_leaves_service(self):
         driver = self.server.session.executor = Mock()
         text = self.request("ask\t1\t点击")

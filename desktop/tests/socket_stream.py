@@ -53,9 +53,13 @@ class Peer(socketserver.StreamRequestHandler):
             self.server.events.append(kind)
             if kind=="session.update":
                 self.send(type="session.updated",session=data["session"])
+            if kind=="conversation.item.create":
+                self.server.image.set()
             if kind=="response.create":
+                rid="test"+str(len(self.server.events))
+                self.send(type="response.created",response=dict(id=rid,metadata=data["response"]["metadata"]))
                 part = dict(type="output_text",text="synthetic response")
-                self.send(type="response.done",response=dict(status="completed",output=[
+                self.send(type="response.done",response=dict(id=rid,status="completed",output=[
                     dict(type="message",id="synthetic",content=[part])]))
 
 
@@ -64,13 +68,16 @@ if __name__=="__main__":
         exe = str(Path(tmp)/"socket")
         subprocess.run(["clang","-fobjc-arc","-framework","Foundation","desktop/tests/socket.m","-o",exe],check=True)
         server.connections, server.events = 0, []
+        server.image=threading.Event()
         threading.Thread(target=server.serve_forever,daemon=True).start()
         proc = subprocess.Popen([exe,str(server.server_address[1])],stdin=subprocess.PIPE,stdout=subprocess.PIPE,env={})
         stream = Stream(proc)
         try:
             jpeg = base64.b64encode(b"\xff\xd8"+os.urandom(90000)+b"\xff\xd9").decode()
+            assert stream.ready.wait(4) and not stream.closed.is_set()
             stream.enqueue(("a",base64.b64encode(bytes(4800)).decode()))
             stream.enqueue(("v",jpeg))
+            assert server.image.wait(3)
             for n in range(2):
                 assert stream.decide("synthetic","data:image/jpeg;base64,"+jpeg)=="synthetic response"
             assert server.connections==1 and server.events.count("conversation.item.create")==3

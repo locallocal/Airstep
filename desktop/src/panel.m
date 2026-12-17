@@ -8,7 +8,7 @@
 @class AirScreen, AirTrash;
 
 typedef void (*AirEvent)(int, const char *);
-enum { Tick, Ask, AbortTask, Full, Stop, Collapse, Escape, Unlock, Quit, Media, Configure };
+enum { Tick, Ask, AbortTask, Full, Stop, Collapse, Escape, Unlock, Quit, Media, Configure, Revise };
 
 @interface AirPanel : NSObject <NSApplicationDelegate>
 @property(nonatomic, strong) NSStatusItem *item;
@@ -275,17 +275,52 @@ static NSString *approvalKeys(void) {
         [text.lowercaseString hasPrefix:@"airstep "] || [text.lowercaseString hasPrefix:@"airstep,"];
     NSUInteger change = ++revision;
     if (working && speculative && !speechFinal) {
-        if (!awake || (earlySent && ![text hasPrefix:submitted])) {
+        if (!awake || (earlySent && !dispatchPending && ![text hasPrefix:submitted])) {
             self.handled = YES;
             abortTurn(earlySent ? @"指令已修改，已停止后续动作。" : @"语音已修改，已取消。");
             return;
         }
         spoken = text;
         if (final) {
+            finalSpeechAt=uptime();
             beginMedia(YES);
             self.handled = speechFinal = YES;
-            if (waitForFinal) observeFrame(spoken);
-            else if (feedbackReady) observeFrame(@"");
+        }
+        if (earlySent && !dispatchPending) {
+            if (final && feedbackReady) observeFrame(@"");
+            return;
+        }
+        if (![text isEqual:submitted] || revising) {
+            if (!revising) {
+                double revoked=uptime();
+                ++decisionSerial;
+                disarm();
+                dispatchPending=earlySent=NO;
+                pendingStep=nil;
+                revising=YES;
+                self.send(Revise,NULL);
+                timing("revision_to_revoke",revoked);
+            }
+            NSUInteger task=turnID;
+            void (^latest)(void)=^{
+                if (working && revising && task==turnID && change==revision && self.voice.active)
+                    observeFrame(spoken);
+            };
+            if (final) latest();
+            else dispatch_after(dispatch_time(DISPATCH_TIME_NOW,140*NSEC_PER_MSEC),dispatch_get_main_queue(),latest);
+        } else if (final && waitForFinal) observeFrame(spoken);
+        return;
+    }
+    // At most one fresh, explicitly addressed follow-up. Never queue approval,
+    // raw audio or ambient speech while a task is running.
+    if (working && speechFinal && !self.trash) {
+        BOOL addressed=[text hasPrefix:@"助手"] || [text.lowercaseString hasPrefix:@"airstep "]
+            || [text.lowercaseString hasPrefix:@"airstep,"];
+        followup=nil;
+        if (final && addressed && ![text isEqual:spoken] && text.length<=1000) {
+            followup=text;
+            followupUntil=uptime()+5;
+            [self caption:@"完成当前任务后继续…"];
         }
         return;
     }
@@ -310,9 +345,18 @@ static NSString *approvalKeys(void) {
         spoken = text;
     }
     beginMedia(final);
+    double speechStart=self.voice.speechStart;
+    if (self.voice.level) {
+        uint64_t first=atomic_load(&self.voice.level->firstSound);
+        if (first) speechStart=[AVAudioTime secondsForHostTime:first];
+    }
     void (^begin)(void) = ^{
         if (change!=revision || working || !self.idle || !self.voice.active || NSApp.modalWindow) return;
         ++turnID;
+        if (!resumeRequest) completedSteps=NSMutableArray.new;
+        forgetResume();
+        speechAt=speechStart;
+        finalSpeechAt=final ? uptime() : 0;
         spoken = text;
         speechFinal = final;
         working = YES;
@@ -349,7 +393,45 @@ static NSString *approvalKeys(void) {
         NSMenuItem *review = [menu insertItemWithTitle:@"确认移到废纸篓" action:@selector(approve:) keyEquivalent:@"" atIndex:2];
         review.target = self;
     }
+    if (heldGoal && uptime()<resumeUntil && self.idle && !self.locked) {
+        NSMenuItem *again=[menu insertItemWithTitle:@"重新看屏并继续上次任务" action:@selector(continueTask:) keyEquivalent:@"" atIndex:2];
+        again.target=self;
+    }
     [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
+}
+
+- (void)takeOver {
+    NSString *goal=spoken;
+    NSArray *history=completedSteps.copy;
+    BOOL mayResume=speechFinal && history.count && history.count<6 && !pendingStep && !panel.trash;
+    CGDirectDisplayID display=turnDisplay;
+    abortTurn(mayResume ? @"已接管 · 20 秒内可从菜单继续" : @"已接管，任务取消。");
+    if (mayResume) {
+        heldDisplay=display;
+        heldStamp=panel.screen.newest;
+        heldGoal=goal;
+        heldActions=history;
+        resumeUntil=uptime()+20;
+    }
+}
+
+- (void)continueTask:(id)sender {
+    if (heldGoal && self.screen.newest<=heldStamp) { [self caption:@"等待新画面后再试。"]; return; }
+    if (!heldGoal || working || !self.idle || !self.voice.active || self.locked || uptime()>=resumeUntil ||
+        !self.screen.active || !self.screen.frame || self.screen.display!=heldDisplay || IsSecureEventInputEnabled()) {
+        forgetResume();
+        [self caption:@"任务已过期或目标已变化，请重新说出指令。"];
+        return;
+    }
+    NSString *goal=heldGoal;
+    completedSteps=heldActions.mutableCopy;
+    forgetResume();
+    // Re-observe without including microphone audio recorded during takeover.
+    lead=nil;
+    resumeRequest=YES;
+    self.handled=NO;
+    [self recognize:goal stage:Final];
+    if (!working) resumeRequest=NO;
 }
 
 - (void)option:(NSMenuItem *)item {
@@ -435,12 +517,13 @@ static NSString *approvalKeys(void) {
         if (event.type==NSEventTypeMouseMoved && !panel.motion && !panel.trash) [panel place];
         if ((!working && !streaming) || panel.trash || !event.CGEvent ||
             CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUnixProcessID)==getpid()) return;
-        abortTurn(@"已接管，任务取消。");
+        [panel takeOver];
     }];
 #endif
     NSTimer *timer = [NSTimer timerWithTimeInterval:0.08 repeats:YES block:^(NSTimer *t) {
         (void)t;
         panel.send(Tick, NULL);
+        if (heldGoal && uptime()>=resumeUntil) forgetResume();
         videoTick();
         BOOL signal = panel.voice.hearing;
         if (signal != panel.companion.hearing) {
@@ -486,8 +569,10 @@ static NSString *approvalKeys(void) {
 }
 - (void)stopTask:(id)sender {
     (void)sender;
+    double start=uptime();
     [self pause];
     self.send(Stop,NULL);
+    timing("stop_to_revoked",start);
     [self caption:@"已停止"];
 }
 - (void)quit:(id)sender {
@@ -516,7 +601,21 @@ void air_render(const char *mode, const char *text, bool idle, bool locked) {
     BOOL changed = [panel.response hasPrefix:@"服务设置"];
     BOOL stop = locked || [panel.response isEqual:@"已停止。"] || [panel.response hasPrefix:@"已停止 · 任务超时"] || [panel.response hasPrefix:@"本机服务已断开"];
     if (stop || (changed && panel.configured)) [panel pause];
-    if (idle && working) { timing("final_to_result",finalAt); invalidateTurn(); }
+    if (idle && working) {
+        NSString *next=uptime()<followupUntil && [panel.response hasPrefix:@"模型判断 · "] ? followup : nil;
+        timing("final_to_result",finalSpeechAt);
+        invalidateTurn();
+        if (next) {
+            NSUInteger token=turnID;
+            dispatch_async(dispatch_get_main_queue(),^{
+                if (turnID==token && panel.idle && panel.voice.active && !panel.locked && !working) {
+                    lead=nil;
+                    panel.handled=NO;
+                    [panel recognize:next stage:Final];
+                }
+            });
+        }
+    }
     if (panel.configured && !panel.trash) [panel caption:panel.response];
     if (locked) [panel caption:@"已锁定 · 菜单栏 A 可解锁"];
 #if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)

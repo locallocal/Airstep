@@ -4,7 +4,7 @@
 
 Airstep is a desktop assistant for macOS, Windows, and Linux. The native apps take voice commands and respond in text. Voice output has been removed. The separate Python web app still accepts typed commands and defaults to preview mode.
 
-## Rust desktop app (0.6.0, experimental)
+## Rust desktop app (0.7.0, experimental)
 
 The native desktop uses a vision model for each decision. Without an image-capable model and a usable screen frame, it cannot open a browser, search, type or scroll. The separate web preview rules are outside the native control path. Python 3.9+ is required. Full display capture on Mac requires macOS 14+.
 
@@ -12,7 +12,9 @@ On Mac, quit the previous version from the menu bar A, then open Airstep.app. Th
 
 **Native settings** open with `--settings`, the Mac menu bar A, Ctrl+M in the expanded Windows tray panel, or “模型与服务” in the Linux tray. The settings travel over a private pipe. Desktop packages omit web settings assets. Resume listening after saving. Model and sharing choices last for the current process.
 
-On Mac, the model may choose one limited navigation step during an interim transcript. Typing, submission and deletion still wait for the final transcript. Selecting OpenAI Realtime and separately consenting sends microphone audio (including up to 0.6 seconds of preceding audio), transcripts and a stream of changed full-display images to OpenAI after wake detection. This may incur charges and requires an existing `OPENAI_API_KEY`. Live Realtime service and real voice execution remain unverified. See the [settings, data flow and acceptance record](docs/native-streaming.md) (in Chinese).
+**API Key** can be entered in “模型与服务” and saved in macOS Keychain, Windows Credential Manager or Linux Secret Service. Leave the field blank to reuse a saved key or enter a replacement. OpenAI and Realtime share an entry. Other providers have separate entries. There is no need to set `OPENAI_API_KEY` in a terminal. Select the service and consent to sharing again after restarting. Linux requires an existing libsecret installation and an available desktop secret service.
+
+On Mac, the model may choose one limited navigation step during an interim transcript. Corrections revoke pending proposals. Typing, submission and deletion still wait for the final transcript. Selecting OpenAI Realtime and separately consenting sends microphone audio (including up to 0.6 seconds of preceding audio), transcripts and a stream of changed full-display images to OpenAI after wake detection. This may incur charges. Check “只发送决策图” to disable background images. Audio and per-step full-display images are still sent. Live Realtime service and real voice execution remain unverified. See the [key storage, scheduling and acceptance record](docs/streaming-0.7.md) and [previous record](docs/native-streaming.md) (in Chinese).
 
 Try “Airstep, open the browser and search for space news” or “Airstep, open example.com”. Supported ordinary actions need no confirmation. The model must operate the browser step by step to search. Typing and submission require focus checks. Only a single eligible file selected in Finder can be moved to Trash. Confirm within 15 seconds with Control + Option + Return or via the menu. Say “stop”, right-click the menu bar A or press Control + Option + period to stop. See the previous [guide and acceptance record](docs/computer-use.md) and [latency research](docs/computer-use.md#延迟研究) (Chinese).
 

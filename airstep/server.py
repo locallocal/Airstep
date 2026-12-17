@@ -46,13 +46,15 @@ class Server(ThreadingHTTPServer):
             self.session.model.close()
         super().server_close()
 
-    def configure(self, data, profile, *, native_audio=False):
+    def configure(self, data, profile, *, native_audio=False, credential=None, preflight=False):
         if self.info["drive"]:
             raise ValueError("真实输入模式下不能切换服务。")
         fields = {"modelPort", "model", "sttPort", "sttName"}
         if set(data) not in (fields, fields | {"provider", "images", "consent"}):
             raise ValueError("服务设置不完整。")
         kind = data.get("provider", "local")
+        if (credential or preflight) and kind not in ("openai","realtime","anthropic","gemini","qwen","openrouter","custom"):
+            raise ValueError("所选服务不接收 API Key。")
         if kind == "local":
             planner = endpoint(data["modelPort"], data["model"])
             model = LocalModel(*planner) if planner else None
@@ -64,15 +66,20 @@ class Server(ThreadingHTTPServer):
                 if not native_audio or not data["images"]:
                     raise ValueError("实时服务需要另行允许原始语音和画面。")
                 from .realtime import Realtime
-                model = Realtime()
+                model = Realtime(credential=credential, preflight=preflight)
                 data["model"] = model.name
             else:
-                model = connect(kind, data["model"], data["images"])
+                model = connect(kind, data["model"], data["images"], credential=credential, preflight=preflight)
         speech = endpoint(data["sttPort"], data["sttName"])
         if any(pair and pair[0] == self.server_port for pair in (planner, speech)):
             raise ValueError("服务不能指向 Airstep 自身。")
         with self.session.lock:
             self.check_profile(profile)
+            if preflight:
+                if kind=="custom":
+                    import hashlib
+                    return hashlib.sha256((model.host.lower()+model.prefix).encode()).hexdigest()
+                return ""
             if isinstance(self.session.model, CommandModel):
                 self.session.model.cancel()
             if isinstance(self.session.model, LocalModel):

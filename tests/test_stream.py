@@ -33,11 +33,20 @@ for line in sys.stdin:
             goal=parts[0]["text"]
     if event=="response.create":
         n+=1
+        rid="response"+str(n)
+        metadata=data["response"]["metadata"]
+        if goal=="unknown": metadata={"airstep_request":"foreign"}
+        print(json.dumps(dict(type="response.created",response=dict(id=rid,metadata=metadata))))
         if goal=="hold":
             continue
+        print(json.dumps(dict(type="response.output_text.delta",response_id=rid,delta="{")))
         part=dict(type="output_text",text="answer"+str(n))
         msg=dict(id="reply"+str(n),type="message",content=[part])
-        print(json.dumps(dict(type="response.done",response=dict(status=goal,output=[msg]))))
+        print(json.dumps(dict(type="response.done",response=dict(id=rid,status=goal,output=[msg]))))
+    if event=="response.cancel":
+        assert data["response_id"]==rid
+        for status in ["cancelled","completed"]:
+            print(json.dumps(dict(type="response.done",response=dict(id=rid,status=status,output=[]))))
 """
 
 
@@ -55,22 +64,65 @@ class StreamTest(unittest.TestCase):
 
     def test_reuse_and_retire(self):
         self.link.enqueue(("a",base64.b64encode(bytes(4800)).decode()))
-        self.link.enqueue(("v",JPEG))
-        self.assertEqual(self.link.decide("completed",URL),"answer1")
+        with self.link.cv:
+            self.link.enqueue(("v",(7,JPEG)))
+            self.assertEqual(self.link.video[1],7)
+            self.link.enqueue(("v",(8,JPEG)))
+            self.assertEqual(self.link.video[1],8)
+            self.link.video=None
+        self.assertEqual(self.link.decide("completed",URL,stamp=9),"answer1")
+        self.link.enqueue(("v",(9,JPEG)))
+        self.assertIsNone(self.link.video)
         self.link.enqueue(("end",None))
         self.assertEqual(self.link.decide("completed",URL),"answer2")
         self.link.close()
         events = self.proc.stderr.read().decode().splitlines()
-        self.assertEqual(events[:6], ["session.update","input_audio_buffer.append",
-            "conversation.item.create","input_audio_buffer.commit","conversation.item.create","response.create"])
-        self.assertEqual(events.count("conversation.item.delete"),4)
+        self.assertEqual(events[:5], ["session.update","input_audio_buffer.append",
+            "input_audio_buffer.commit","conversation.item.create","response.create"])
+        self.assertEqual(events.count("conversation.item.delete"),3)
         self.assertEqual(events.count("session.update"),1)
         self.assertEqual(events.count("response.create"),2)
+
+    def test_targeted_cancel_keeps_connection_and_discards_late_completion(self):
+        retired=threading.Event()
+        def old():
+            try:
+                self.link.decide("hold",URL,epoch=0)
+            except ValueError:
+                retired.set()
+        threading.Thread(target=old,daemon=True).start()
+        for _ in range(3):
+            event=self.proc.stderr.readline()
+        self.assertEqual(event,b"response.create\n")
+        self.link.supersede()
+        self.assertTrue(retired.wait(2))
+        with self.assertRaises(ValueError):
+            self.link.decide("old",URL,epoch=0)
+        self.assertEqual(self.link.decide("completed",URL,epoch=1),"answer2")
+        self.assertFalse(self.link.closed.is_set())
+        self.assertEqual(self.proc.stderr.readline(),b"response.cancel\n")
 
     def test_incomplete_is_not_action(self):
         with self.assertRaises(ValueError):
             self.link.decide("incomplete",URL)
         self.assertTrue(self.link.closed.is_set())
+
+    def test_foreign_response_never_binds(self):
+        with self.assertRaises(ValueError):
+            self.link.decide("unknown",URL)
+        self.assertTrue(self.link.closed.is_set())
+
+    def test_unacknowledged_cancellation_closes_session(self):
+        from time import monotonic
+        from airstep.realtime import Decision
+        self.assertTrue(self.link.ready.wait(2))
+        with self.link.cv:
+            self.link.waiting = Decision("stale",URL)
+            self.link.waiting.cancelled = monotonic()-4
+            self.link.cv.notify_all()
+        self.assertTrue(self.link.closed.wait(2))
+        with self.assertRaises(ValueError):
+            self.link.decide("completed",URL)
 
     def test_close_while_pending(self):
         errors = queue.Queue()
@@ -98,6 +150,14 @@ class DecisionTest(unittest.TestCase):
                 detail = json.loads(payload["messages"][-1]["content"][0]["text"])
                 return json.dumps(dict(action=action,value=value,evidence="fixture",verified=bool(detail["executed"])))
         return Model()
+
+    def test_takeover_blocks_replay_and_submit(self):
+        for step,action,value in [("open 7","open","browser"),("scroll 2","scroll","2"),
+                                  ("type hello","enter","")]:
+            turn=Computer(self.model(action,value),"助手 hello","Darwin")
+            turn.resume([step])
+            with self.assertRaises(ValueError):
+                turn.decide(JPEG,focus="address")
 
     def test_partial_is_never_a_general_input(self):
         for action in ("type","click","website","key","enter","trash","wait","done","stop"):
@@ -139,9 +199,13 @@ for line in sys.stdin:
     print(json.dumps(dict(id=msg["id"],result=result)))
     if method=="turn/start":
         turn=result["turn"]["id"]
+        if p["input"][0]["text"]=="interrupt me": continue
         item=dict(type="agentMessage",text=str(thread))
         print(json.dumps(dict(method="item/completed",params=dict(threadId=str(thread),turnId=turn,item=item))))
         print(json.dumps(dict(method="turn/completed",params=dict(threadId=str(thread),turn=dict(id=turn,status="completed")))))
+    if method=="turn/interrupt":
+        assert p["turnId"]==turn
+        print(json.dumps(dict(method="turn/completed",params=dict(threadId=str(thread),turn=dict(id=turn,status="interrupted")))))
 """
 
 
@@ -160,6 +224,20 @@ class CodexTest(unittest.TestCase):
             self.assertEqual(link.decide(first,"fixture","step 1",URL),"1")
             self.assertEqual(link.decide(first,"fixture","step 2",URL),"1")
             self.assertEqual(link.decide(object(),"fixture","new task",URL),"2")
+            done=threading.Event()
+            def interruptible():
+                try:
+                    link.decide(object(),"fixture","interrupt me",URL)
+                except InterruptedError:
+                    done.set()
+            threading.Thread(target=interruptible,daemon=True).start()
+            for _ in range(100):
+                if link.active: break
+                done.wait(.01)
+            self.assertTrue(link.active)
+            link.interrupt()
+            self.assertTrue(done.wait(2))
+            self.assertEqual(link.decide(object(),"fixture","replacement",URL),"4")
             self.assertIsNone(child.poll())
         finally:
             link.close()

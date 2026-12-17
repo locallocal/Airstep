@@ -214,6 +214,8 @@ pub fn run() -> io::Result<()> {
 
 extern "C" {
     fn gtk_entry_new() -> P;
+    fn gtk_entry_set_visibility(widget:P,visible:I);
+    fn gtk_entry_set_input_purpose(widget:P,purpose:I);
     fn gtk_entry_set_text(widget:P, value:S);
     fn gtk_entry_get_text(widget:P) -> S;
     fn gtk_entry_set_max_length(widget:P, length:I);
@@ -231,26 +233,37 @@ extern "C" {
 static mut SETTINGS:P = null_mut();
 static mut PROVIDER:P = null_mut();
 static mut FIELDS:[P;4] = [null_mut();4];
+static mut SECRET:P = null_mut();
+static mut SAVE:P = null_mut();
 static mut SHARE:P = null_mut();
 static mut NOTICE:P = null_mut();
 static mut VERSION:u64 = 0;
 
 unsafe extern "C" fn select_service(_:P, _:P) {
     let local = gtk_combo_box_get_active(PROVIDER)==0;
+    gtk_entry_set_text(SECRET,c("").as_ptr());
+    gtk_widget_set_sensitive(SECRET,(gtk_combo_box_get_active(PROVIDER)>=2) as I);
     gtk_widget_set_sensitive(SHARE, (!local) as I);
     gtk_toggle_button_set_active(SHARE, 0);
     gtk_widget_set_sensitive(FIELDS[1], local as I);
     for i in 0..2 { gtk_entry_set_text(FIELDS[i],c("").as_ptr()); }
 }
 
-unsafe extern "C" fn hide_settings(_:P, _:P) { gtk_widget_set_visible(SETTINGS,0); }
+unsafe extern "C" fn hide_settings(_:P, _:P) {
+    gtk_entry_set_text(SECRET,c("").as_ptr());
+    gtk_widget_set_visible(SETTINGS,0);
+}
 unsafe extern "C" fn close_settings(_:P,_:P,_:P)->I { hide_settings(null_mut(),null_mut()); 1 }
 unsafe extern "C" fn save_settings(_:P,_:P) {
     let Some((id,_))=state::SERVICES.get(gtk_combo_box_get_active(PROVIDER) as usize) else {return};
     let text = |i:usize| std::ffi::CStr::from_ptr(gtk_entry_get_text(FIELDS[i])).to_string_lossy().into_owned();
     let allow = gtk_toggle_button_get_active(SHARE);
     let value = format!("{}|{id}|{}|{}|{}|{}|{allow}|{allow}|0",VERSION as u64,text(0),text(1),text(2),text(3));
-    dispatch(Some(Event::Configure(value)));
+    let key=std::ffi::CStr::from_ptr(gtk_entry_get_text(SECRET)).to_string_lossy().into_owned();
+    gtk_entry_set_text(SECRET,c("").as_ptr());
+    gtk_widget_set_sensitive(SAVE,0);
+    gtk_label_set_text(NOTICE,c("正在检查并保存设置…").as_ptr());
+    dispatch(Some(Event::Configure(value,key)));
 }
 
 unsafe fn build_settings() {
@@ -280,6 +293,17 @@ unsafe fn build_settings() {
         pack(row,FIELDS[i],true);
         pack(body,row,false);
     }
+    let row=gtk_box_new(0,10);
+    let caption=label("API Key");
+    gtk_widget_set_size_request(caption,110,30);
+    pack(row,caption,false);
+    SECRET=gtk_entry_new();
+    gtk_entry_set_visibility(SECRET,0);
+    gtk_entry_set_input_purpose(SECRET,8); // GTK_INPUT_PURPOSE_PASSWORD
+    gtk_entry_set_max_length(SECRET,2049);
+    pack(row,SECRET,true);
+    pack(body,row,false);
+    pack(body,label("保存至 Secret Service。留空复用，填写新值可替换。"),false);
     connect(PROVIDER,"changed",select_service as P,null_mut());
     pack(body,label("语音使用 arecord 与本机转写服务。Codex 模型名可留空。"),false);
     SHARE=gtk_check_button_new_with_label(c("允许所选外部服务接收语音转写和全屏画面，可能计费").as_ptr());
@@ -291,6 +315,7 @@ unsafe fn build_settings() {
     let actions=gtk_box_new(0,12);
     for (title,handler) in [("取消",hide_settings as P),("保存",save_settings as P)] {
         let btn=gtk_button_new_with_label(c(title).as_ptr());
+        if title=="保存" {SAVE=btn;}
         connect(btn,"clicked",handler,null_mut());
         pack(actions,btn,true);
     }
@@ -308,11 +333,71 @@ pub fn settings(kind:&str, value:&str) {
             gtk_combo_box_set_active(PROVIDER,state::SERVICES.iter().position(|s|s.0==f[1]).unwrap_or(0) as I);
             select_service(null_mut(),null_mut());
             for i in 0..4 { gtk_entry_set_text(FIELDS[i],c(f[i+2]).as_ptr()); }
-            gtk_label_set_text(NOTICE,c("仅本次运行有效。保存后请从托盘恢复监听。").as_ptr());
+            gtk_label_set_text(NOTICE,c("共享授权仅本次有效。保存后请从托盘恢复监听。").as_ptr());
+            gtk_widget_set_sensitive(SAVE,1);
             gtk_window_present(SETTINGS);
         } else if !SETTINGS.is_null() {
             if kind=="saved" {hide_settings(null_mut(),null_mut());}
-            else { gtk_label_set_text(NOTICE,c(value).as_ptr()); }
+            else {gtk_widget_set_sensitive(SAVE,1); gtk_label_set_text(NOTICE,c(value).as_ptr()); }
         }
+    }
+}
+
+// Load the distribution's libsecret only when the user saves a cloud service.
+// No shell, command line secret, file fallback or dependency installation.
+pub fn credential(account:&str,key:&str)->vault::Result<Option<String>> {
+    use std::ffi::CStr;
+    use std::sync::OnceLock;
+    struct Lib {
+        schema_new: unsafe extern "C" fn(S,I,...)->P,
+        schema_unref: unsafe extern "C" fn(P),
+        lookup: unsafe extern "C" fn(P,P,*mut P,...)->*mut c_char,
+        store: unsafe extern "C" fn(P,S,S,S,P,*mut P,...)->I,
+        free: unsafe extern "C" fn(*mut c_char),
+    }
+    static LIB:OnceLock<Option<Lib>>=OnceLock::new();
+    extern "C" {fn g_error_free(err:P);}
+    unsafe {
+        let lib=LIB.get_or_init(||{
+            let handle=dlopen(c("libsecret-1.so.0").as_ptr(),2);
+            if handle.is_null() {return None;}
+            macro_rules! bind {
+                ($name:literal,$ty:ty) => {{
+                    let ptr=dlsym(handle,c($name).as_ptr());
+                    if ptr.is_null() {return None;}
+                    std::mem::transmute::<P,$ty>(ptr)
+                }}
+            }
+            Some(Lib {
+                schema_new:bind!("secret_schema_new",unsafe extern "C" fn(S,I,...)->P),
+                schema_unref:bind!("secret_schema_unref",unsafe extern "C" fn(P)),
+                lookup:bind!("secret_password_lookup_sync",unsafe extern "C" fn(P,P,*mut P,...)->*mut c_char),
+                store:bind!("secret_password_store_sync",unsafe extern "C" fn(P,S,S,S,P,*mut P,...)->I),
+                free:bind!("secret_password_free",unsafe extern "C" fn(*mut c_char)),
+            })
+        }).as_ref().ok_or(vault::UNAVAILABLE)?;
+        let attr=c("provider");
+        let name=c(account);
+        let end=std::ptr::null::<c_char>();
+        let schema=(lib.schema_new)(c("local.airstep.Desktop.Api").as_ptr(),0,attr.as_ptr(),0i32,end);
+        if schema.is_null() {return Err(vault::UNAVAILABLE);}
+        let mut error=null_mut();
+        let result=if key.is_empty() {
+            let ptr=(lib.lookup)(schema,null_mut(),&mut error,attr.as_ptr(),name.as_ptr(),end);
+            if ptr.is_null() {Ok(None)} else {
+                let bytes=CStr::from_ptr(ptr).to_bytes();
+                let result=String::from_utf8(bytes.to_owned()).map(Some).map_err(|_|vault::INVALID);
+                (lib.free)(ptr);
+                result
+            }
+        } else {
+            let label=c(&format!("Airstep API Key · {account}"));
+            let stored=(lib.store)(schema,end,label.as_ptr(),c(key).as_ptr(),
+                                   null_mut(),&mut error,attr.as_ptr(),name.as_ptr(),end);
+            if stored==0 {Err(vault::DENIED)} else {Ok(None)}
+        };
+        (lib.schema_unref)(schema);
+        if !error.is_null() {g_error_free(error); return Err(vault::UNAVAILABLE);}
+        result
     }
 }

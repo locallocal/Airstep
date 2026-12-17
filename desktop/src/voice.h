@@ -9,7 +9,7 @@
 // The audio thread only inspects the buffer it already receives for recognition.
 @interface AirLevel : NSObject {
 @public
-    atomic_uint_fast64_t lastSound;
+    atomic_uint_fast64_t lastSound, firstSound;
 }
 @end
 @implementation AirLevel
@@ -25,8 +25,11 @@ static void observeLevel(AirLevel *meter, AVAudioPCMBuffer *buf, uint64_t stamp)
         sum += value * value;
         count++;
     }
-    if (count && sum > count * 0.00001f)
+    if (count && sum > count * 0.00001f) {
+        uint_fast64_t expected=0;
+        atomic_compare_exchange_strong(&meter->firstSound,&expected,stamp);
         atomic_store_explicit(&meter->lastSound,stamp,memory_order_relaxed);
+    }
 }
 
 // Device-only streaming. No audio files. All state transitions on the main queue.
@@ -35,7 +38,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
 @property (strong) AVAudioEngine *engine;
 @property (strong) AirLevel *level;
 @property (copy) NSString *health;
-@property double listeningSince;
+@property double listeningSince, speechStart;
 @property (strong) SFSpeechRecognizer *recognizer;
 @property (strong) SFSpeechAudioBufferRecognitionRequest *request;
 @property (strong) SFSpeechRecognitionTask *task;
@@ -58,6 +61,10 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
     }
     [self.engine stop];
     self.engine = nil;
+    if (self.level) {
+        uint64_t start=atomic_load(&self.level->firstSound);
+        if (start) self.speechStart=[AVAudioTime secondsForHostTime:start];
+    }
     self.level = nil;
     [self.request endAudio];
     self.request = nil;
@@ -172,6 +179,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
             return;
         }
         AirLevel *meter = [AirLevel new];
+        self.speechStart=0;
         self.level = meter;
         self.listeningSince = NSProcessInfo.processInfo.systemUptime;
         AirPCM *track = self.pcm ? [[AirPCM alloc] initWithFormat:format] : nil;

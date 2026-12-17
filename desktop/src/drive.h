@@ -295,7 +295,7 @@ static void handoffTick(void) {
     if (!handoff.cancelled && now < handoff.dispatchAt) return;
 #ifdef AIR_E2E_TEST
     BOOL sent = !handoff.cancelled && now < handoff.expires;
-    if (sent) { simulatedDirect++; simulatedKind = handoff.kind; simulatedText = insertText; }
+    if (sent) { actionAt=now; simulatedDirect++; simulatedKind = handoff.kind; simulatedText = insertText; }
 #else
     BOOL sent = !handoff.cancelled && handoff.tap && CGEventTapIsEnabled(handoff.tap) &&
                 now < handoff.expires && sameTarget() && performGesture();
