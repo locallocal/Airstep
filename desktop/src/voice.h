@@ -2,13 +2,14 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Speech/Speech.h>
 #import <stdatomic.h>
+#import "media.h"
 #import <mach/mach_time.h>
 
 // Per-turn signal only. No PCM, transcript or device name is persisted.
 // The audio thread only inspects the buffer it already receives for recognition.
 @interface AirLevel : NSObject {
 @public
-    atomic_uint_fast64_t lastSound;
+    atomic_uint_fast64_t lastSound, firstSound;
 }
 @end
 @implementation AirLevel
@@ -24,8 +25,11 @@ static void observeLevel(AirLevel *meter, AVAudioPCMBuffer *buf, uint64_t stamp)
         sum += value * value;
         count++;
     }
-    if (count && sum > count * 0.00001f)
+    if (count && sum > count * 0.00001f) {
+        uint_fast64_t expected=0;
+        atomic_compare_exchange_strong(&meter->firstSound,&expected,stamp);
         atomic_store_explicit(&meter->lastSound,stamp,memory_order_relaxed);
+    }
 }
 
 // Device-only streaming. No audio files. All state transitions on the main queue.
@@ -34,12 +38,13 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
 @property (strong) AVAudioEngine *engine;
 @property (strong) AirLevel *level;
 @property (copy) NSString *health;
-@property double listeningSince;
+@property double listeningSince, speechStart;
 @property (strong) SFSpeechRecognizer *recognizer;
 @property (strong) SFSpeechAudioBufferRecognitionRequest *request;
 @property (strong) SFSpeechRecognitionTask *task;
 @property (strong) NSTimer *deadline, *silence;
 @property (copy) NSString *language, *partial;
+@property (copy) void (^pcm)(NSData *);
 @property (copy) void (^update)(NSString *, AirStage);
 @property NSUInteger serial, failures;
 @property BOOL active, tapped;
@@ -56,6 +61,10 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
     }
     [self.engine stop];
     self.engine = nil;
+    if (self.level) {
+        uint64_t start=atomic_load(&self.level->firstSound);
+        if (start) self.speechStart=[AVAudioTime secondsForHostTime:start];
+    }
     self.level = nil;
     [self.request endAudio];
     self.request = nil;
@@ -170,12 +179,19 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
             return;
         }
         AirLevel *meter = [AirLevel new];
+        self.speechStart=0;
         self.level = meter;
         self.listeningSince = NSProcessInfo.processInfo.systemUptime;
+        AirPCM *track = self.pcm ? [[AirPCM alloc] initWithFormat:format] : nil;
+        if (self.pcm && !track) { [self fail:@"音频转换不可用。"]; return; }
+        track.output = ^(NSData *data) {
+            if (token==self.serial && self.active && self.pcm) self.pcm(data);
+        };
         AVAudioNodeTapBlock tap = ^(AVAudioPCMBuffer *buf, AVAudioTime *time) {
             (void)time;
             observeLevel(meter,buf,mach_absolute_time());
             [audio appendAudioPCMBuffer:buf];
+            [track push:buf];
         };
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
         if (@available(macOS 27.0,*)) {

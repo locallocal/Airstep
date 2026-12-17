@@ -1,7 +1,17 @@
 // All task decisions come from the visual model. The client owns permission,
 // observation freshness, interruption, target identity and the delete gate.
 static NSUInteger turnID;
-static BOOL working;
+static BOOL working, speculative, speechFinal, earlySent, waitForFinal, feedbackReady;
+static NSString *spoken, *submitted;
+static NSUInteger revision, decisionSerial;
+static uint64_t observedStamp, heldStamp;
+static BOOL revising, resumeRequest, dispatchPending;
+static double speechAt, proposedAt, observationTime, finalSpeechAt, followupUntil, resumeUntil;
+static NSString *followup, *heldGoal, *pendingStep;
+static NSArray *heldActions;
+static NSMutableArray *completedSteps;
+static CGDirectDisplayID heldDisplay;
+static void forgetResume(void) { heldActions=nil; heldGoal=nil; resumeUntil=0; }
 static NSData *baseline, *candidate;
 static CGDirectDisplayID turnDisplay;
 static pid_t observedPID;
@@ -15,8 +25,20 @@ static void timing(const char *name, double start) {
         fprintf(stderr,"computer_use %s_ms=%.2f\n",name,1000*(uptime()-start));
 }
 
+#import "stream.h"
+#import "feedback.h"
 static void invalidateTurn(void) {
+    endMedia();
+    forgetResume();
+    revising=resumeRequest=dispatchPending=NO;
+    speechAt=proposedAt=finalSpeechAt=sentAt=finalAt=0;
+    pendingStep=followup=nil;
+    completedSteps=nil;
+    ++decisionSerial;
     ++turnID;
+    revision++;
+    spoken = submitted = nil;
+    speculative = speechFinal = earlySent = waitForFinal = feedbackReady = NO;
     working = NO;
     panel.trash = nil;
     baseline = candidate = nil;
@@ -27,6 +49,7 @@ static void invalidateTurn(void) {
 }
 
 static void abortTurn(NSString *reason) {
+    panel.handled = YES;
     invalidateTurn();
     panel.send(AbortTask,NULL);
     [panel caption:reason];
@@ -41,7 +64,9 @@ static BOOL sameTarget(void) {
         !NSPointInRect(NSEvent.mouseLocation,s.bounds) || IsSecureEventInputEnabled() ||
         uptime()-s.time>1.5 || different(baseline,s.last) ||
         NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=observedPID) return NO;
+    if (s.newest<observedStamp || uptime()-capturedAt>25) return NO;
     if (observedWindow && ![observedWindow isEqual:CFBridgingRelease(focusedWindow(observedPID))]) return NO;
+    if (observedField && ![observedField isEqual:focusedField(observedPID)]) return NO;
     return YES;
 #endif
 }
@@ -52,6 +77,15 @@ static void observeFrame(NSString *goal) {
     if (!screen.frame || !screen.last || screen.display!=turnDisplay || uptime()-screen.time>1.5 ||
         IsSecureEventInputEnabled()) { abortTurn(@"未获取到新画面，已取消。"); return; }
     capturedAt = uptime();
+    observedStamp = screen.newest;
+    latestAuthority = observedStamp;
+    NSUInteger serial=++decisionSerial;
+    NSUInteger utterance=revision;
+    uint64_t frame=observedStamp;
+    double captureTime=[AVAudioTime secondsForHostTime:frame];
+    observationTime = frame ? captureTime : screen.time;
+    NSArray *resumeSteps=resumeRequest ? completedSteps.copy : nil;
+    resumeRequest=revising=NO;
     if (goal.length) finalAt = capturedAt;
     else timing("dispatch_to_stable_frame",actionAt);
     baseline = screen.last;
@@ -66,6 +100,8 @@ static void observeFrame(NSString *goal) {
         }
     }
 #endif
+    observedPatch=[NSProcessInfo.processInfo.environment[@"AIRSTEP_TIMINGS"] isEqual:@"1"] ?
+        patchForField(observedField,turnDisplay) : CGRectZero;
     NSString *focus = @"unknown";
 #ifdef AIR_E2E_TEST
     if (!goal.length && (simulatedKind==6 || simulatedKind==5)) focus = @"address";
@@ -73,6 +109,17 @@ static void observeFrame(NSString *goal) {
     if (addressBar(observedField,observedWindow)) focus = @"address";
     else if (observedField && [@[@"AXTextField",@"AXTextArea"] containsObject:axValue(observedField,kAXRoleAttribute)]) focus = @"text";
 #endif
+    BOOL partial = goal.length && !speechFinal;
+    NSString *extension = nil;
+    if (goal.length) {
+        submitted = goal;
+        speculative = partial;
+        waitForFinal = NO;
+    } else if (earlySent) {
+        extension = spoken;
+        earlySent = NO;
+        speculative = NO;
+    }
     id snapshot = screen.frame;
     NSUInteger token = turnID;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
@@ -82,14 +129,19 @@ static void observeFrame(NSString *goal) {
                 properties:@{NSImageCompressionFactor:@0.68}];
             NSString *packet = nil;
             if (jpg && jpg.length<=1500000) {
-                NSDictionary *data = @{@"goal":goal, @"focus":focus, @"jpeg":[jpg base64EncodedStringWithOptions:0]};
+                NSMutableDictionary *data = [@{@"goal":goal, @"partial":@(partial),
+                    @"frame":@(frame), @"captureTime":@(captureTime), @"task":@(token), @"revision":@(utterance),
+                    @"decision":@(serial), @"focus":focus, @"jpeg":[jpg base64EncodedStringWithOptions:0]} mutableCopy];
+                if (resumeSteps) data[@"resumeSteps"]=resumeSteps;
+                if (extension) data[@"finalGoal"] = extension;
                 NSData *json = [NSJSONSerialization dataWithJSONObject:data options:NSJSONWritingWithoutEscapingSlashes error:nil];
                 packet = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
             }
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (token!=turnID || !working) return;
+                if (token!=turnID || serial!=decisionSerial || !working) return;
                 if (!packet || !sameTarget()) { abortTurn(@"画面已变或无法编码，请重试。"); return; }
                 timing("observation_to_request",capturedAt);
+                if (streaming) lastVideo=baseline;
                 sentAt = uptime();
                 panel.send(Ask,packet.UTF8String);
             });
@@ -113,8 +165,12 @@ static void checkFeedback(void) {
             candidate = screen.last;
             settleAt = uptime()+.040;
         } else if (uptime()>=settleAt) {
+            shadowFeedback(screen.last);
             candidate = nil;
-            observeFrame(@"");
+            if (earlySent && !speechFinal) {
+                feedbackReady = YES;
+                [panel caption:@"正在听后半句…"];
+            } else observeFrame(@"");
             return;
         }
     } else candidate = nil;
@@ -130,6 +186,19 @@ static void checkFeedback(void) {
 static void didInput(BOOL sent) {
     if (!working) return;
     if (!sent) { abortTurn(@"没有执行 · 请检查辅助功能、输入监控、目标和焦点。"); return; }
+    dispatchPending=NO;
+    if (pendingStep) {
+        if (!completedSteps.count) {
+            if (speechAt && actionAt>=speechAt) streamMetric("speech_to_first_action_ms",1000*(actionAt-speechAt));
+            if (finalAt && actionAt>=finalAt) streamMetric("first_action_dispatch_ms",1000*(actionAt-finalAt));
+            if (finalSpeechAt && actionAt>=finalSpeechAt) streamMetric("final_transcript_to_dispatch_ms",1000*(actionAt-finalSpeechAt));
+        }
+        [completedSteps addObject:pendingStep];
+        pendingStep=nil;
+    }
+    timing("execution",actionAt);
+    streamMetric("wait_to_inject_ms",1000*MAX(0,actionAt-proposedAt));
+    streamMetric("frame_age_at_dispatch_ms",1000*MAX(0,actionAt-observationTime));
     if (airOutline.visible) {
         NSUInteger token = lookupID;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,280*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
@@ -151,12 +220,29 @@ static void launched(void *context, bool sent) {
 void air_perform(const char *step) {
     timing("request_to_action",sentAt);
     NSString *line = [NSString stringWithUTF8String:step];
+    if (working && speculative && ([line isEqual:@"wait -"] || ![spoken isEqual:submitted])) {
+        // Discard a late proposal. Never apply it to an edited utterance.
+        waitForFinal = YES;
+        if (speechFinal) observeFrame(spoken);
+        else [panel caption:@"正在听…"];
+        return;
+    }
     NSRange split = [line rangeOfString:@" "];
     if (!working || !panel.voice.active || !sameTarget() || split.location==NSNotFound) {
         abortTurn(@"目标窗口或画面已变化，未执行。"); return;
     }
+    pendingStep=line;
+    proposedAt=uptime();
     NSString *action = [line substringToIndex:split.location];
     NSString *value = [line substringFromIndex:split.location+1];
+    if (speculative) {
+        if (![@[@"open",@"location",@"scroll"] containsObject:action]) {
+            abortTurn(@"等待完整指令。"); return;
+        }
+        earlySent = YES;
+        dispatchPending=![action isEqual:@"open"];
+        timing("partial_to_dispatch",finalAt);
+    }
     if (![action isEqual:@"enter"]) clearTyped();
     actionAt = uptime();
     afterStamp = mach_absolute_time();

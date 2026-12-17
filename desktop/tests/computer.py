@@ -4,12 +4,15 @@ import json
 import re
 import subprocess
 import threading
+import time
 
 
 class Fixture(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True
     calls = 0
+    slow = None
+    corrected = None
 
     def log_message(self, *args):
         pass
@@ -19,19 +22,31 @@ class Fixture(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         content = data["messages"][-1]["content"]
         goal = json.loads(content[0]["text"])
-        assert goal["goal"] == "打开浏览器，给我搜索太空新闻"
+        if goal["goal"]=="打开下载目录":
+            assert goal["partial"]
+            Fixture.slow=time.monotonic()
+            time.sleep(.8)
+            return self.answer("open","downloads",False)
+        if Fixture.calls==5:
+            Fixture.corrected=time.monotonic()
+        assert goal["partial"] == (Fixture.calls==0)
+        assert goal["goal"] == ("打开浏览器" if Fixture.calls==0 else "打开浏览器，给我搜索太空新闻")
         assert all(i["image_url"]["url"].startswith("data:image/jpeg;base64,/9j/") for i in content[1:])
         prior = [["open","browser"],["location",""],["type","太空新闻"],["enter",""]]
         stage = Fixture.calls % 5
         assert goal["executed"] == prior[:stage]
-        assert len(content)==(3 if stage else 2)
-        if stage:
+        assert goal["resumed"]==(Fixture.calls==11)
+        assert len(content)==(3 if stage and not goal["resumed"] else 2)
+        if stage and not goal["resumed"]:
             assert content[1]!=content[2]
         if stage in (2,3):
             assert goal["focus"]=="address"
         action, value = (prior+[["done",""]])[stage]
-        answer = dict(action=action,value=value,evidence="测试画面",verified=bool(stage))
         Fixture.calls += 1
+        self.answer(action,value,bool(stage))
+
+    def answer(self,action,value,verified):
+        answer = dict(action=action,value=value,evidence="测试画面",verified=verified)
         body = json.dumps({"choices":[{"message":{"content":json.dumps(answer)}}]}).encode()
         self.send_response(200)
         self.send_header("Content-Length",str(len(body)))
@@ -48,9 +63,11 @@ if __name__=="__main__":
                 text=True,stdout=subprocess.PIPE,timeout=60,check=True)
         finally:
             server.shutdown()
-        assert Fixture.calls==100
+        assert Fixture.calls==150
+        assert 0 < Fixture.corrected-Fixture.slow < .8
+        print("revised request arrived", round((Fixture.corrected-Fixture.slow)*1000,2),"ms after old request (held for 800 ms)")
         print(result.stdout)
         for metric in ("to_dispatch","to_verdict"):
             values = sorted(map(float,re.findall(metric+r"=([0-9.]+)",result.stdout)))
-            assert len(values)==20
-            print(metric,"n=20 p50=",values[9],"p95=",values[18],"ms")
+            assert len(values)==30
+            print(metric,"n=30 p50=",values[14],"p95=",values[28],"ms")

@@ -2,6 +2,8 @@ use super::*;
 use std::ffi::{c_char, c_int, CStr, CString};
 
 extern "C" {
+    fn air_video_stamp()->u64;
+    fn air_settings(kind:*const c_char, data:*const c_char);
     fn air_perform(step:*const c_char);
     #[cfg(not(test))]
     fn air_wake();
@@ -23,6 +25,18 @@ extern "C" fn action(code: c_int, input: *const c_char) {
         6 => Some(Event::Escape),
         7 => Some(Event::Unlock),
         8 => Some(Event::Quit),
+        11 => Some(Event::Revise),
+        9 | 10 if !input.is_null() => {
+            let text = unsafe { CStr::from_ptr(input) }.to_string_lossy().into_owned();
+            Some(if code==9 {
+                Event::Media(if let Some(frame)=text.strip_prefix("v:") {
+                    format!("v:{}:{frame}",unsafe{air_video_stamp()})
+                } else {text})
+            } else {
+                let Some((form,key))=text.split_once('\t') else {return};
+                Event::Configure(form.into(),key.into())
+            })
+        }
         _ => return,
     };
     dispatch(event);
@@ -53,4 +67,25 @@ pub fn run() -> io::Result<()> {
 #[no_mangle]
 pub unsafe extern "C" fn air_stop_phrase(input: *const c_char) -> bool {
     !input.is_null() && CStr::from_ptr(input).to_str().is_ok_and(state::stop_phrase)
+}
+
+
+pub fn settings(kind:&str, data:&str) {
+    if let (Ok(kind), Ok(data))=(CString::new(kind), CString::new(data)) {
+        unsafe { air_settings(kind.as_ptr(), data.as_ptr()); }
+    }
+}
+
+#[cfg(not(any(test,feature="native-test")))]
+pub fn credential(account:&str,key:&str)->vault::Result<Option<String>> {
+    extern "C" {
+        fn air_credential(name:*const c_char,key:*const u8,count:usize,out:*mut u8,capacity:usize)->c_int;
+    }
+    let name=CString::new(account).map_err(|_|vault::DENIED)?;
+    let mut bytes=vec![0u8;vault::MAX];
+    let n=unsafe { air_credential(name.as_ptr(),key.as_ptr(),key.len(),bytes.as_mut_ptr(),bytes.len()) };
+    if n<0 { return Err(vault::DENIED); }
+    if n==0 { return Ok(None); }
+    bytes.truncate(n as usize);
+    String::from_utf8(bytes).map(Some).map_err(|_|vault::INVALID)
 }

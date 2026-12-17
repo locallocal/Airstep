@@ -1,5 +1,7 @@
 // The native client never interprets a task. Only stop/lock and transport
 // transitions are local. A single outstanding observation owns each reply.
+use crate::vault;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -8,7 +10,7 @@ pub enum Phase { Starting, Idle, Asking, Running, Locked, Offline }
 pub enum Event {
     #[allow(dead_code)]
     Resume,
-    Ask(String), Full, Abort, Stop, Collapse, Escape, Unlock, Quit,
+    Ask(String), Configure(String, String), Media(String), Revise, Full, Abort, Stop, Collapse, Escape, Unlock, Quit,
 }
 
 pub struct State {
@@ -18,7 +20,10 @@ pub struct State {
     pub external: bool,
     pub standalone: bool,
     profile: u64,
+    pub form: Option<(String, String)>,
     pub step: Option<String>,
+    pending: Option<vault::Request>,
+    reading: Option<Receiver<vault::Result<String>>>,
     id: u64,
     deadline: Option<Instant>,
     escape: Option<Instant>,
@@ -32,10 +37,12 @@ pub fn stop_phrase(text: &str) -> bool {
 impl State {
     pub fn new() -> Self {
         Self { phase: Phase::Starting, message:"正在连接本机助手…".into(),
-            standalone:false, profile:0, step:None, mode:"启动中", external:false, id:0, deadline:None, escape:None }
+            standalone:false, pending:None, reading:None, form:None, profile:0, step:None, mode:"启动中", external:false, id:0, deadline:None, escape:None }
     }
 
     fn reset(&mut self) {
+        self.pending=None;
+        self.reading=None;
         self.step = None;
         self.deadline = None;
         if self.phase != Phase::Locked { self.phase = Phase::Idle; }
@@ -64,9 +71,28 @@ impl State {
                 self.profile=version;
                 let provider = text.trim_end_matches("+vision");
                 self.external = provider!="local";
-                self.mode = if text.ends_with("+vision") { "Computer Use" } else { "未连接视觉模型" };
+                self.mode = if text=="realtime+vision" { "Computer Use · Realtime" } else if text.ends_with("+vision") { "Computer Use" } else { "未连接视觉模型" };
                 self.reset();
                 self.message = format!("服务设置 · {provider} · {}", self.mode);
+            }
+            Some("prepared") if self.phase==Phase::Idle => {
+                let Some(req)=self.pending.take() else {return};
+                let Some((form,scope))=text.rsplit_once('|') else {return self.offline()};
+                if form!=req.form {return self.offline();}
+                match req.start(scope) {
+                    Ok(rx)=>self.reading=Some(rx),
+                    Err(e)=>self.invalid(e),
+                }
+            }
+            Some(kind @ ("settings" | "invalid" | "saved")) if self.phase==Phase::Idle => {
+                self.pending=None;
+                self.reading=None;
+                self.form = Some((kind.to_owned(), text.to_owned()));
+                self.message = match kind {
+                    "saved" => "服务设置已保存 · 请恢复监听",
+                    "invalid" => text,
+                    _ => "设置中 · 已暂停监听",
+                }.into();
             }
             Some("stopped") => {
                 self.reset();
@@ -84,6 +110,23 @@ impl State {
             }
             _ => {}
         }
+    }
+
+    fn invalid(&mut self, reason:&str) {
+        self.form=Some(("invalid".into(),reason.into()));
+        self.message=reason.into();
+    }
+
+    pub fn poll_vault(&mut self) -> Option<String> {
+        let result=self.reading.as_ref()?.try_recv();
+        if matches!(result,Err(TryRecvError::Empty)) {return None;}
+        self.reading=None;
+        match result {
+            Ok(Ok(line)) if self.phase==Phase::Idle => return Some(line),
+            Ok(Err(reason)) => self.invalid(reason),
+            _ => self.invalid(vault::DENIED),
+        }
+        None
     }
 
     pub fn expire(&mut self, now:Instant) -> Option<String> {
@@ -112,12 +155,12 @@ impl State {
             Abort => {
                 self.reset();
                 self.message="任务结束".into();
-                Some("stop".into())
+                Some(format!("stop\t{}",self.id))
             }
             Stop | Collapse => {
                 self.reset();
                 if self.phase!=Locked { self.message="已停止。".into(); }
-                Some("stop".into())
+                Some(format!("stop\t{}",self.id))
             }
             Unlock if self.phase==Locked => {
                 self.phase=Idle;
@@ -125,9 +168,17 @@ impl State {
                 self.escape=None;
                 None
             }
+            Revise if matches!(self.phase,Idle|Asking|Running) && !self.standalone => {
+                self.step=None;
+                self.phase=Running;
+                self.deadline.get_or_insert(now+Duration::from_secs(90));
+                self.id+=1;
+                self.message="正在更新指令…".into();
+                Some(format!("revise\t{}",self.id))
+            }
             Ask(text) if matches!(self.phase,Idle|Running) => {
                 if stop_phrase(&text) { return self.event(Stop,now); }
-                if self.mode!="Computer Use" || self.standalone {
+                if !self.mode.starts_with("Computer Use") || self.standalone {
                     self.message="需要视觉模型 · 请检查 Python 和模型与服务设置。".into();
                     return None;
                 }
@@ -146,7 +197,30 @@ impl State {
                 self.message="模型服务需要可用的 Python 3.9+。".into();
                 None
             }
-            Full if self.phase==Idle => Some("panel".into()),
+            Full if self.phase==Idle => Some("settings".into()),
+            Configure(value,key) if self.phase==Idle && !self.standalone => {
+                let fields: Vec<_>=value.split('|').collect();
+                if value.len()>500 || value.chars().any(char::is_control) || fields.len()!=9 ||
+                    fields[0].parse::<u64>().ok()!=Some(self.profile) {
+                    self.invalid("请检查设置或重新打开设置窗口。");
+                } else if !key.is_empty() && !vault::valid(&key) {
+                    self.invalid(vault::INVALID);
+                } else if self.pending.is_some() || self.reading.is_some() {
+                    return None;
+                } else if matches!(fields[1],"local"|"codex") {
+                    if key.is_empty() { return Some(format!("configure\t{value}")); }
+                    self.invalid("所选服务不接收 API Key。");
+                } else {
+                    let request=format!("prepare\t{value}");
+                    self.pending=Some(vault::Request{form:value,key});
+                    self.message="正在检查设置和系统密钥库…".into();
+                    return Some(request);
+                }
+                None
+            }
+            Media(data) if matches!(self.phase,Idle|Running|Asking) &&
+                (self.mode=="Computer Use · Realtime" || (self.external && data=="warm")) && data.len()<=2_010_000 &&
+                !data.chars().any(char::is_control) => Some(format!("media\t{}\t{data}",self.profile)),
             _=>None,
         }
     }
@@ -155,6 +229,22 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn private_settings_and_media_do_not_create_decisions() {
+        let mut s=State::new();
+        let now=Instant::now();
+        s.receive("ready\t0\t1:codex+vision",now);
+        assert_eq!(s.event(Event::Full,now).as_deref(),Some("settings"));
+        assert!(s.event(Event::Configure("1|bad\nstop|||||1|1|0".into(),String::new()),now).is_none());
+        assert!(s.event(Event::Media("a:test".into()),now).is_none());
+        s.receive("service\t0\t2:realtime+vision",now);
+        assert_eq!(s.event(Event::Media("begin".into()),now).as_deref(),Some("media\t2\tbegin"));
+        s.event(Event::Ask("voice".into()),now);
+        assert_eq!(s.event(Event::Media("v:test".into()),now).as_deref(),Some("media\t2\tv:test"));
+        assert_eq!(s.phase,Phase::Asking);
+        assert_eq!(s.id,1);
+        assert!(s.step.is_none());
+    }
     #[test]
     fn all_goals_need_vision_and_only_stop_is_local() {
         for goal in ["打开浏览器","向下滚动","点击","搜索今天新闻","删除文件","输入 hello","what time is it"] {
@@ -188,7 +278,7 @@ mod tests {
         s.event(Event::Ask("b".into()),now);
         s.receive("step\t1\topen 7",now);
         assert!(s.step.is_none());
-        assert_eq!(s.expire(now+Duration::from_secs(91)),Some("stop".into()));
+        assert_eq!(s.expire(now+Duration::from_secs(91)),Some("stop\t2".into()));
         s.event(Event::Escape,now);
         s.event(Event::Escape,now);
         assert_eq!(s.phase,Phase::Locked);
@@ -196,3 +286,10 @@ mod tests {
         assert_eq!(s.phase,Phase::Idle);
     }
 }
+
+#[allow(dead_code)]
+pub const SERVICES: [(&str,&str);8] = [
+    ("local","本机视觉服务 · 127.0.0.1"), ("codex","Codex CLI · 已有登录"),
+    ("openai","OpenAI"), ("anthropic","Anthropic"), ("gemini","Google Gemini"),
+    ("qwen","通义千问 · 国际"), ("openrouter","OpenRouter"), ("custom","自定义 · AIRSTEP_API_BASE"),
+];

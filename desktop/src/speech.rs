@@ -86,6 +86,14 @@ impl Voice {
         Self { job: None, service, python, root, enabled, available: enabled, stop_only:false, next: Instant::now() }
     }
 
+    pub fn configure(&mut self, pair: &str) {
+        self.stop();
+        self.service=pair.split_once('|').filter(|(p,n)| !p.is_empty() && !n.is_empty())
+            .map(|(p,n)|(p.into(),n.into()));
+        self.available = !cfg!(test) && !std::env::args().any(|s|s=="--no-mic") &&
+            (cfg!(windows) || self.service.is_some());
+    }
+
     pub fn resume(&mut self) { self.enabled = self.available; }
 
     pub fn stop(&mut self) { self.job = None; self.enabled = false; }

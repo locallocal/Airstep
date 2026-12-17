@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod state;
+mod vault;
+mod outbox;
 #[cfg(any(not(target_os="macos"), test))]
 mod speech;
 #[cfg(target_os = "macos")]
@@ -25,7 +27,7 @@ use std::time::{Duration, Instant};
 
 struct App {
     child: Option<Child>,
-    input: Option<mpsc::Sender<String>>,
+    input: Option<std::sync::Arc<outbox::Outbox>>,
     replies: Receiver<String>,
     state: State,
     closing: bool,
@@ -103,11 +105,13 @@ impl App {
             .args(["-B", "-u", "-X", "utf8", "-m", "airstep", "--desktop-pipe"])
             .args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let mut stdin = child.stdin.take().unwrap();
-        let (input, commands) = mpsc::channel::<String>();
+        let input = std::sync::Arc::new(outbox::Outbox::default());
+        let commands = input.clone();
         thread::spawn(move || {
-            for cmd in commands {
+            while let Some(cmd)=commands.take() {
                 if writeln!(stdin,"{cmd}").and_then(|_|stdin.flush()).is_err() { break; }
             }
+            commands.close();
         });
         let output = child.stdout.take().unwrap();
         let (sender, replies) = mpsc::channel();
@@ -129,8 +133,9 @@ impl App {
 
     fn write(&mut self, line: Option<String>) {
         if let (Some(cmd), Some(input)) = (line, self.input.as_mut()) {
-            if cmd == "stop" { self.stop_acks += 1; }
-            if input.send(cmd).is_err() {
+            if cmd.starts_with("stop\t") { self.stop_acks += 1; }
+            if !input.push(cmd) {
+                if let Some(child)=self.child.as_mut() { let _ = child.kill(); }
                 self.state.offline();
             }
         }
@@ -138,6 +143,17 @@ impl App {
 
     fn update(&mut self, event: Option<Event>) -> bool {
         let now = Instant::now();
+        // Revoke the previous request before draining any late step.
+        if matches!(event, Some(Event::Revise)) {
+            let cmd=self.state.event(Event::Revise,now);
+            self.write(cmd);
+            return true;
+        }
+        if matches!(event, Some(Event::Media(_))) {
+            let cmd = self.state.event(event.unwrap(),now);
+            self.write(cmd);
+            return self.state.phase==Phase::Offline;
+        }
         let mut changed = event.is_some() || (self.state.standalone && self.state.phase == Phase::Starting);
         if self.state.standalone && self.state.phase == Phase::Starting { self.state.phase = Phase::Idle; }
         if self.state.phase != Phase::Offline && !self.state.standalone {
@@ -150,6 +166,16 @@ impl App {
                             continue;
                         }
                         self.state.receive(&line, now);
+                        if line.starts_with("ready\t") && env::args().any(|s|s=="--settings") {
+                            #[cfg(any(not(target_os="macos"), test))]
+                            self.voice.stop();
+                            let command = self.state.event(Event::Full,now);
+                            self.write(command);
+                        }
+                        #[cfg(any(not(target_os="macos"), test))]
+                        if let Some((kind, value)) = &self.state.form {
+                            if kind=="saved" { self.voice.configure(value); }
+                        }
                         #[cfg(any(not(target_os="macos"), test))]
                         if line.starts_with("service\t") || line.starts_with("stopped\t") {
                             self.voice.stop();
@@ -165,6 +191,9 @@ impl App {
                 changed = true;
             }
         }
+        let config = self.state.poll_vault();
+        changed |= self.state.form.is_some();
+        self.write(config);
         if let Some(cmd) = self.state.expire(now) {
             changed = true;
             self.write(Some(cmd));
@@ -199,6 +228,7 @@ impl Drop for App {
         if !self.closing {
             self.update(Some(Event::Quit));
         }
+        if let Some(q)=&self.input {q.close();}
         let Some(child) = self.child.as_mut() else { return; };
         for _ in 0..60 {
             if let Ok(Some(_)) = child.try_wait() { return; }
@@ -228,18 +258,24 @@ fn dispatch(event: Option<Event>) {
                 let label = mode;
                 if app.voice.enabled { format!("● 正在听 · {label}") } else { label }
             };
-            (mode, app.state.message.clone(), app.state.phase, app.state.step.take())
+            (mode, app.state.message.clone(), app.state.phase, app.state.step.take(), app.state.form.take())
         })
     });
-    if let Some((mode, message, phase, _step)) = next {
+    if let Some((mode, message, phase, _step, form)) = next {
         native::render(&mode, &message, phase);
+        if let Some((kind, value))=form { native::settings(&kind, &value); }
         #[cfg(target_os = "macos")]
         if let Some(step) = _step { native::perform(&step); }
     }
 }
 
 fn main() -> io::Result<()> {
-    let args: Vec<_> = env::args().skip(1).filter(|s| s != "--show" && s != "--no-mic" && s != "--no-screen").collect();
+    let args: Vec<_> = env::args().skip(1).filter(|s| s != "--show" && s != "--settings" && s != "--no-mic" && s != "--no-screen").collect();
+    #[cfg(target_os = "macos")]
+    if args == ["--realtime-stdio"] {
+        extern "C" { fn air_realtime() -> i32; }
+        std::process::exit(unsafe { air_realtime() });
+    }
     #[cfg(target_os = "macos")]
     if args == ["--vision-stdin"] {
         extern "C" { fn air_vision() -> i32; }
@@ -247,7 +283,7 @@ fn main() -> io::Result<()> {
     }
     if !validate(&args) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput,
-            "用法: airstep-desktop [--show] [--no-mic] [--no-screen] [--drive] [--auto] [--provider SERVICE] [--model-port N] [--model NAME] [--allow-images] [--stt-port N --stt-model NAME] [--port N]"));
+            "用法: airstep-desktop [--show] [--settings] [--no-mic] [--no-screen] [--drive] [--auto] [--provider SERVICE] [--model-port N] [--model NAME] [--allow-images] [--stt-port N --stt-model NAME] [--port N]"));
     }
     let app = match App::launch(&args) {
         Ok(app) => app,

@@ -21,24 +21,30 @@ def stage(binary, output, system):
         target.parent.mkdir(parents=True, exist_ok=True)
         info = dict(CFBundleName="Airstep", CFBundleDisplayName="Airstep",
                     CFBundleIconFile="Airstep.icns", CFBundleIdentifier="local.airstep.rust.desktop",
-                    CFBundleVersion="0.5.3", CFBundleShortVersionString="0.5.3",
+                    CFBundleVersion="0.7.0", CFBundleShortVersionString="0.7.0",
                     CFBundleExecutable="Airstep", CFBundlePackageType="APPL",
-                    NSMicrophoneUsageDescription="启动后持续在本机听取语音指令，右键点菜单栏 A 或按 Control + Option + 句点关闭。",
-                    NSSpeechRecognitionUsageDescription="将语音实时转为本机指令，不保存录音。",
+                    NSMicrophoneUsageDescription="启动后监听语音。单独启用实时音画会将唤醒后的语音及最多 0.6 秒前置音频发送至 OpenAI。右键点菜单栏 A 停止。",
+                    NSSpeechRecognitionUsageDescription="设备端实时转写。选择外部模型会发送唤醒指令的转写和画面。",
                     LSMinimumSystemVersion="12.0", LSUIElement=True, NSHighResolutionCapable=True)
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     else:
         app = data = output / "Airstep"
         target = data / ("Airstep.exe" if system == "Windows" else "airstep-desktop")
-    (data / "airstep/web").mkdir(parents=True, exist_ok=True)
+    (data / "airstep").mkdir(parents=True, exist_ok=True)
+    # Remove only the web assets shipped by earlier staging runs.
+    legacy = data / "airstep/web"
+    if legacy.is_dir() and not legacy.is_symlink():
+        for name in ("index.html","app.js","screen.js","style.css"):
+            (legacy/name).unlink(missing_ok=True)
+        if not any(legacy.iterdir()):
+            legacy.rmdir()
     shutil.copyfile(ROOT / "desktop/assets/Airstep.png", data / "Airstep.png")
     if system == "Darwin":
         shutil.copyfile(ROOT / "desktop/assets/Airstep.icns", data / "Airstep.icns")
-    # Copy the service and full panel only. No environment, Python interpreter,
+    # Copy the service only. No environment, Python interpreter,
     # test logs, private configuration, local toolchain or legacy tray helpers.
-    for source in [*(ROOT / "airstep").glob("*.py"), *(ROOT / "airstep/web").glob("*")]:
-        if source.suffix in {".py", ".js", ".html", ".css"}:
-            shutil.copyfile(source, data / source.relative_to(ROOT))
+    for source in (ROOT / "airstep").glob("*.py"):
+        shutil.copyfile(source, data / source.relative_to(ROOT))
     if system == "Linux":
         (data / "desktop").mkdir(exist_ok=True)
         shutil.copyfile(ROOT / "desktop/airstep.svg", data / "desktop/airstep.svg")

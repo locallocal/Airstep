@@ -7,7 +7,6 @@ import time
 from .automation import Approval, Run, eligible, frame_key
 from .desktop import armed
 from .vision import guide
-from .connections import CommandModel
 from .planning import STOP, normalize, plan
 
 
@@ -60,7 +59,7 @@ class Session:
             self.generation += 1
             self.pending = None
             self.last_scroll = None
-            if isinstance(self.model, CommandModel):
+            if hasattr(self.model, "cancel"):
                 self.model.cancel()
             if self.active:
                 self.active.set()

@@ -31,4 +31,4 @@ if __name__ == "__main__":
         app.info["drive"] = True
         print(f"http://{app.host}/#{app.secret}", flush=True)
         # stdin stands in for Rust so the browser test can interrupt over the real pipe.
-        serve(app)
+        serve(app, web=True)

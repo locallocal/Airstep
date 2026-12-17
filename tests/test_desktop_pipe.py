@@ -44,6 +44,12 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("拦截", self.request("ask\t2\t删除文件"))
         self.assertIsNone(self.pipe.pending)
 
+    def test_stop_overtaking_buffered_observation_preserves_settings(self):
+        self.assertTrue(self.request("stop\t4").startswith("stopped\t4\t"))
+        self.assertTrue(self.request("settings").startswith("settings\t4\t"))
+        self.assertFalse(self.pipe.dispatch("observe\t4\told"))
+        self.assertFalse(self.pipe.dispatch("stop\tinvalid"))
+
     def test_confirmation_never_leaves_service(self):
         driver = self.server.session.executor = Mock()
         text = self.request("ask\t1\t点击")
@@ -128,15 +134,26 @@ class DesktopTests(unittest.TestCase):
             session.ask("click", expected_generation=generation)
         self.assertIsNone(session.pending)
 
-    @patch("airstep.desktop_pipe.webbrowser.open")
-    def test_only_explicit_panel_opens_browser(self, opener):
-        launched = threading.Event()
-        opener.side_effect = lambda _: launched.set()
-        self.request("ask\t1\t你好")
-        opener.assert_not_called()
-        self.assertTrue(self.pipe.dispatch("panel"))
-        self.assertTrue(launched.wait(timeout=2))
-        opener.assert_called_once_with("http://" + self.server.host + "/preferences#" + self.server.secret)
+    def test_native_settings_only(self):
+        self.assertFalse(self.pipe.dispatch("panel"))
+        self.assertTrue(self.pipe.dispatch("settings"))
+        self.assertIn("settings\t0\t0|local|", self.output.receive())
+        self.assertTrue(self.pipe.dispatch("configure\t0|codex|||||1|0|0"))
+        self.assertEqual(self.server.info["profile"],0)
+        self.assertTrue(self.pipe.dispatch("configure\t0|local|vision|1234|||0|0|0"))
+        self.assertEqual(self.server.info["modelPort"],1234)
+        self.assertTrue(self.pipe.dispatch("configure\t0|local|other|1235|||0|0|0"))
+        self.assertEqual(self.server.info["modelPort"],1234)
+
+    def test_native_no_listener_and_no_implicit_audio(self):
+        with patch("airstep.server.Server.server_bind") as bound:
+            with Server(native=True) as server:
+                bound.assert_not_called()
+                pipe = DesktopPipe(server, self.output)
+                self.assertTrue(pipe.dispatch("configure\t0|realtime|||||1|1|0"))
+                self.assertIn("另行允许", self.output.receive())
+                self.assertIsNone(server.session.model)
+                self.assertFalse(pipe.dispatch("media\t0"))
 
     def test_real_subprocess_eof(self):
         proc = subprocess.run(
