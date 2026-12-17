@@ -1,6 +1,6 @@
-# Airstep
+# Airstep user guide
 
-[简体中文](README.md) | English
+[Home](../README.md) · [简体中文](guide.zh-CN.md)
 
 Airstep is a desktop assistant for macOS, Windows, and Linux. The native apps take voice commands and respond in text. Voice output has been removed. The separate Python web app still accepts typed commands and defaults to preview mode.
 
@@ -14,9 +14,9 @@ On Mac, quit the previous version from the menu bar A, then open Airstep.app. Th
 
 **API Key** can be entered in “模型与服务” and saved in macOS Keychain, Windows Credential Manager or Linux Secret Service. Leave the field blank to reuse a saved key or enter a replacement. OpenAI and Realtime share an entry. Other providers have separate entries. There is no need to set `OPENAI_API_KEY` in a terminal. Select the service and consent to sharing again after restarting. Linux requires an existing libsecret installation and an available desktop secret service.
 
-On Mac, the model may choose one limited navigation step during an interim transcript. Corrections revoke pending proposals. Typing, submission and deletion still wait for the final transcript. Selecting OpenAI Realtime and separately consenting sends microphone audio (including up to 0.6 seconds of preceding audio), transcripts and a stream of changed full-display images to OpenAI after wake detection. This may incur charges. Check “只发送决策图” to disable background images. Audio and per-step full-display images are still sent. Live Realtime service and real voice execution remain unverified. See the [key storage, scheduling and acceptance record](docs/streaming-0.7.md) and [previous record](docs/native-streaming.md) (in Chinese).
+On Mac, the model may choose one limited navigation step during an interim transcript. Corrections revoke pending proposals. Typing, submission and deletion still wait for the final transcript. Selecting OpenAI Realtime and separately consenting sends microphone audio (including up to 0.6 seconds of preceding audio), transcripts and a stream of changed full-display images to OpenAI after wake detection. This may incur charges. Check “只发送决策图” to disable background images. Audio and per-step full-display images are still sent. Live Realtime service and real voice execution remain unverified. See the [key storage, scheduling and acceptance record](streaming-0.7.md) and [previous record](native-streaming.md) (in Chinese).
 
-Try “Airstep, open the browser and search for space news” or “Airstep, open example.com”. Supported ordinary actions need no confirmation. The model must operate the browser step by step to search. Typing and submission require focus checks. Only a single eligible file selected in Finder can be moved to Trash. Confirm within 15 seconds with Control + Option + Return or via the menu. Say “stop”, right-click the menu bar A or press Control + Option + period to stop. See the previous [guide and acceptance record](docs/computer-use.md) and [latency research](docs/computer-use.md#延迟研究) (Chinese).
+Try “Airstep, open the browser and search for space news” or “Airstep, open example.com”. Supported ordinary actions need no confirmation. The model must operate the browser step by step to search. Typing and submission require focus checks. Only a single eligible file selected in Finder can be moved to Trash. Confirm within 15 seconds with Control + Option + Return or via the menu. Say “stop”, right-click the menu bar A or press Control + Option + period to stop. See the previous [guide and acceptance record](computer-use.md) and [latency research](computer-use.md#延迟研究) (Chinese).
 
 With Rust and the platform toolchain available, run this command at the project root. Append `-- --no-mic` to disable native voice input and Mac display capture. Mac voice input requires the .app bundle with permission descriptions.
 
@@ -24,7 +24,7 @@ With Rust and the platform toolchain available, run this command at the project 
 cargo run --manifest-path desktop/Cargo.toml --locked --offline
 ```
 
-Only macOS ARM64 has been built and exercised, with partial workflow coverage. The Windows and Linux adapters have yet to be compiled or run on their target systems. See the [migration plan, requirements, and verification record](docs/rust-desktop.md) (in Chinese).
+Only macOS ARM64 has been built and exercised, with partial workflow coverage. The Windows and Linux adapters have yet to be compiled or run on their target systems. See the [migration plan, requirements, and verification record](rust-desktop.md) (in Chinese).
 
 ## Hands-free turns, text location, and model selection in the separate web app
 
@@ -32,7 +32,7 @@ Open “模型与服务” (Models and services) in the full panel. Built-in com
 
 - Enable “连续对话” (Hands-free turns) with browser recognition for up to five turns after consent. An approval request, stopping, moving the page into the background or a recognition failure ends the loop.
 - The page monitors visual changes during sharing. With Mac Vision enabled, enter “读屏” (Read screen) or “找到 搜索” (Find 搜索) to read or mark text. Marks are for guidance only. Say “a little more” within 45 seconds after scrolling to request another safety-checked step.
-- The commands below select external services. Open-ended questions may incur charges. Review [data flow, model requirements and test results](docs/live-assistant.md) (Chinese) first. Codex completed real inference on synthetic images and also experienced timeouts. Claude Code and other cloud providers have not been verified with live services.
+- The commands below select external services. Open-ended questions may incur charges. Review [data flow, model requirements and test results](live-assistant.md) (Chinese) first. Codex completed real inference on synthetic images and also experienced timeouts. Claude Code and other cloud providers have not been verified with live services.
 
 ```sh
 python -m airstep --open --provider codex
@@ -102,7 +102,7 @@ With `--drive` alone, only a directly requested single scroll, navigation keypre
 python -m airstep --open --tray --drive --auto --model-port 8080 --model my-vision-model
 ```
 
-The model must accept two images in a single request and follow the [verification protocol](airstep/providers.py) to return `{"pass":true,"evidence":"可见结果"}` (“visible result”). No credentials need to be configured. Replace the example model name and port with those of your service.
+The model must accept two images in a single request and follow the [verification protocol](../airstep/providers.py) to return `{"pass":true,"evidence":"可见结果"}` (“visible result”). No credentials need to be configured. Replace the example model name and port with those of your service.
 
 1. Share only one target window that contains no sensitive information. Ask for a task that requires model planning, such as “请浏览下一屏并找到目录” (“Please look through the next screen and find the table of contents”). Airstep only previews model plans if you are not sharing a window, if `--auto` is off, or if the plan includes actions such as clicking or typing. The model cannot approve its own plan.
 2. Review the **entire plan** under “自动执行” (Automatic execution). A plan may contain up to six steps, limited to scrolling and navigation keys. Click “确认整份计划” (Confirm the entire plan) within 30 seconds. As described above, switch to the target window, move the mouse, release modifier keys, and press F8. One approval covers that specific plan. Leave the mouse and keyboard idle during execution. To stop at any time, press Esc, move the mouse, or use the tray menu.
@@ -136,4 +136,4 @@ AIRSTEP_SIMULATION=1 node tests/browser.mjs
 
 The Python tests use only the standard library. The JavaScript checks require Node 22+ to be installed, and the browser integration tests also require Chrome. Set the `CHROME` and `PYTHON` environment variables to specify executable paths. The second browser test also simulates planning, verification, and mouse and keyboard input. The example uses POSIX shell syntax. The browser tests use temporary directories and simulated media without accessing the actual screen or microphone.
 
-See the [architecture and Freefall research](docs/design.md) and the [platform verification records and next steps](docs/validation.md) for details.
+See the [architecture and Freefall research](design.md) and the [platform verification records and next steps](validation.md) for details.

@@ -49,7 +49,7 @@ build/desktop/Airstep.app/Contents/MacOS/Airstep --show --provider claude
 build/desktop/Airstep.app/Contents/MacOS/Airstep --show --provider openai --model MODEL_ID
 ```
 
-示例仅在用户准备好并接受相应数据流后运行。默认不启用执行。使用本机模型、语音转写或真实键鼠前请先阅读 [README](../README.md) 的安全边界。
+示例仅在用户准备好并接受相应数据流后运行。默认不启用执行。使用本机模型、语音转写或真实键鼠前请先阅读 [使用指南](guide.zh-CN.md) 的安全边界。
 
 ## 与参考项目的对照
 
