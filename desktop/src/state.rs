@@ -71,7 +71,17 @@ impl State {
                 self.profile=version;
                 let provider = text.trim_end_matches("+vision");
                 self.external = provider!="local";
-                self.mode = if text=="realtime+vision" { "Computer Use · Realtime" } else if text.ends_with("+vision") { "Computer Use" } else { "未连接视觉模型" };
+                self.mode = match text {
+                    "realtime+vision" => "Computer Use · Realtime",
+                    "gemini-live+vision" => "Computer Use · Gemini Live",
+                    "gemini-duplex+vision" => "Computer Use · Gemini Live Duplex",
+                    "qwen-live+vision" => "Computer Use · Qwen Realtime",
+                    "doubao-live+vision" => "Computer Use · Doubao Realtime",
+                    "minicpm-video+vision" => "Computer Use · MiniCPM Realtime Video",
+                    "minicpm-live+vision" => "Computer Use · MiniCPM Realtime",
+                    _ if text.ends_with("+vision") => "Computer Use",
+                    _ => "未连接视觉模型",
+                };
                 self.reset();
                 self.message = format!("服务设置 · {provider} · {}", self.mode);
             }
@@ -207,7 +217,7 @@ impl State {
                     self.invalid(vault::INVALID);
                 } else if self.pending.is_some() || self.reading.is_some() {
                     return None;
-                } else if matches!(fields[1],"local"|"codex") {
+                } else if matches!(fields[1],"local"|"codex"|"minicpm-live"|"minicpm-video") {
                     if key.is_empty() { return Some(format!("configure\t{value}")); }
                     self.invalid("所选服务不接收 API Key。");
                 } else {
@@ -219,7 +229,7 @@ impl State {
                 None
             }
             Media(data) if matches!(self.phase,Idle|Running|Asking) &&
-                (self.mode=="Computer Use · Realtime" || (self.external && data=="warm")) && data.len()<=2_010_000 &&
+                (self.mode.contains("Realtime") || self.mode.contains("Gemini Live") || (self.external && data=="warm")) && data.len()<=2_010_000 &&
                 !data.chars().any(char::is_control) => Some(format!("media\t{}\t{data}",self.profile)),
             _=>None,
         }
@@ -244,6 +254,21 @@ mod tests {
         assert_eq!(s.phase,Phase::Asking);
         assert_eq!(s.id,1);
         assert!(s.step.is_none());
+    }
+    #[test]
+    fn all_live_modes_gate_media_and_revoke_pending_steps() {
+        let now=Instant::now();
+        for provider in ["realtime","gemini-live","gemini-duplex","qwen-live","doubao-live","minicpm-live","minicpm-video"] {
+            let mut s=State::new();
+            s.receive(&format!("service\t0\t7:{provider}+vision"),now);
+            assert!(s.external);
+            assert_eq!(s.event(Event::Media("begin".into()),now).as_deref(),Some("media\t7\tbegin"));
+            assert_eq!(s.phase,Phase::Idle);
+            s.event(Event::Ask("test".into()),now);
+            s.event(Event::Stop,now);
+            s.receive("step\t1\topen 7",now);
+            assert!(s.step.is_none());
+        }
     }
     #[test]
     fn all_goals_need_vision_and_only_stop_is_local() {

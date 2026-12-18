@@ -209,9 +209,10 @@ static NSString *approvalKeys(void) {
 #if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
     if (preferences.window.visible || self.locked || !self.idle || self.voice.active) return;
     self.voice.pcm = nil;
-    if ([self.mode containsString:@"Realtime"]) self.voice.pcm = ^(NSData *data) { acceptPCM(data); };
+    self.voice.pcmRate = needs16k(self.mode) ? 16000 : 24000;
+    if (liveMode(self.mode)) self.voice.pcm = ^(NSData *data) { acceptPCM(data); };
     if (!self.noMic) {
-        if (self.external && !self.noScreen && ![self.mode containsString:@"Realtime"])
+        if (self.external && !self.noScreen && !liveMode(self.mode))
             self.send(Media,"warm");
         [self.voice start];
     }
@@ -333,14 +334,14 @@ static NSString *approvalKeys(void) {
     if (!awake) {
         spoken=nil;
         endMedia();
-        if (final) [self caption:@"外部服务会收到全屏画面和转写，请用“助手”开头。"];
+        if (final) [self caption:@"所选服务会收到全屏画面和转写，请用“助手”开头。"];
         return;
     }
     if (!self.screen.active || !self.screen.frame) {
         if (final) [self caption:@"需要可用的屏幕录制画面。"];
         return;
     }
-    if (self.external && !self.handled && !spoken && ![self.mode containsString:@"Realtime"]) {
+    if (self.external && !self.handled && !spoken && !liveMode(self.mode)) {
         panel.send(Media,"warm");
         spoken = text;
     }
@@ -365,6 +366,8 @@ static NSString *approvalKeys(void) {
         observeFrame(text);
     };
     if (final) begin();
+    // Autonomous duplex calls cannot be revised by injecting a new text turn.
+    else if ([self.mode containsString:@"Duplex"] || [self.mode containsString:@"Doubao"]) return;
     else if (text.length >= (self.external ? 6 : 4))
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,140*NSEC_PER_MSEC),dispatch_get_main_queue(),begin);
 }
@@ -594,7 +597,7 @@ static NSString *approvalKeys(void) {
 
 void air_render(const char *mode, const char *text, bool idle, bool locked) {
     panel.mode = [NSString stringWithUTF8String:mode];
-    panel.external = [panel.mode containsString:@"外部"];
+    panel.external = [panel.mode containsString:@"外部"] || [panel.mode containsString:@"本机网关"];
     panel.response = [NSString stringWithUTF8String:text];
     panel.locked = locked;
     panel.idle = idle;

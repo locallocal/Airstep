@@ -11,7 +11,7 @@
 
 Airstep 让视觉模型逐步选择操作，并根据新画面核对结果。在 Mac 上，桌面小图标会跟随鼠标。你可以在说话时改口，也可以随时用鼠标或键盘接管。
 
-**v0.7.0 · 实验版。** 目前仅在 Apple 芯片 Mac 上测试了部分桌面流程。Windows 和 Linux 适配器尚未在对应系统验证。真实语音控制与 OpenAI Realtime 仍待端到端实测。
+**v0.7.0 · 实验版。** 目前仅在 Apple 芯片 Mac 上测试了部分桌面流程。Windows 和 Linux 适配器尚未在对应系统验证。真实语音控制与实时模型连接 仍待端到端实测。
 
 ## 在 macOS 上启动
 
@@ -32,7 +32,7 @@ open build/desktop/Airstep.app --args --settings
 ## 使用前须知
 
 - **屏幕共享**会将语音转写和鼠标所在显示器的整屏画面发送给所选模型。使用外部服务时，指令要以“助手”或“Airstep”开头，调用可能计费。请避开敏感画面。
-- **OpenAI Realtime** 经单独同意后还会发送麦克风原声，包含唤醒前最多 0.6 秒的音频。Codex 只接收转写和图片。
+- Mac 的**[实时模型](docs/live-models.md)**可选 Gemini Live 和 Duplex、千问 Omni、豆包 Seed、本机 MiniCPM-o 及 OpenAI Realtime。单独同意后会发送麦克风原声，包含唤醒前最多 0.6 秒的音频。Airstep 保持静音。Codex 只接收转写和图片。
 - **普通操作无需确认。** 将访达中选定的单个符合条件的文件移到废纸篓，需要在 15 秒内手动确认。停止无法撤回已发出的操作。
 
 如需输入文字并预览操作，可运行 `python3 -m airstep --open`。独立网页端、各平台设置及测试方法见[使用指南](docs/guide.zh-CN.md)。

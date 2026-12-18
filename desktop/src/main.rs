@@ -251,6 +251,7 @@ fn dispatch(event: Option<Event>) {
         let app = guard.as_mut()?;
         app.update(event).then(|| {
             let mode = if app.state.standalone { format!("{} · 独立", app.state.mode) }
+                       else if app.state.mode.contains("MiniCPM Realtime") { format!("{} · 本机网关", app.state.mode) }
                        else if app.state.external { format!("{} · 外部", app.state.mode) }
                        else { app.state.mode.to_owned() };
             #[cfg(not(target_os="macos"))]
@@ -272,9 +273,11 @@ fn dispatch(event: Option<Event>) {
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().skip(1).filter(|s| s != "--show" && s != "--settings" && s != "--no-mic" && s != "--no-screen").collect();
     #[cfg(target_os = "macos")]
-    if args == ["--realtime-stdio"] {
-        extern "C" { fn air_realtime() -> i32; }
-        std::process::exit(unsafe { air_realtime() });
+    if args.len()==1 && matches!(args[0].as_str(), "--realtime-stdio" | "--gemini-live-stdio" |
+        "--gemini-duplex-stdio" | "--qwen-live-stdio" | "--doubao-live-stdio" | "--minicpm-live-stdio" | "--minicpm-video-stdio") {
+        extern "C" { fn air_realtime(kind: *const std::os::raw::c_char) -> i32; }
+        let kind = std::ffi::CString::new(args[0].as_str()).unwrap();
+        std::process::exit(unsafe { air_realtime(kind.as_ptr()) });
     }
     #[cfg(target_os = "macos")]
     if args == ["--vision-stdin"] {

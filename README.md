@@ -11,7 +11,7 @@
 
 Airstep uses a vision model to choose one action at a time and check the result on screen. On Mac, a small icon follows your pointer. You can correct a request mid-sentence or take over with your mouse or keyboard.
 
-**v0.7.0 · Experimental.** Only Apple silicon Macs have had partial desktop testing. Windows and Linux adapters are unverified on their target systems. Live voice control and OpenAI Realtime still need end-to-end testing.
+**v0.7.0 · Experimental.** Only Apple silicon Macs have had partial desktop testing. Windows and Linux adapters are unverified on their target systems. Voice control and live model connections still need end-to-end testing.
 
 ## Get started on macOS
 
@@ -32,7 +32,7 @@ open build/desktop/Airstep.app --args --settings
 ## Before you speak
 
 - **Screen sharing** sends the transcript and full display under your pointer to the selected model. External services require “Airstep” or “助手” at the start of a command and may charge for usage. Keep sensitive content off screen.
-- **OpenAI Realtime** also sends microphone audio with separate consent, including up to 0.6 seconds before wake detection. Codex receives transcripts and images only.
+- **[Live models](docs/live-models.md)** on Mac include Gemini Live and Duplex, Qwen Omni, Doubao Seed, local MiniCPM-o and OpenAI Realtime. With separate consent they receive microphone audio, including up to 0.6 seconds before wake detection. Airstep stays silent. Codex receives transcripts and images only.
 - **Ordinary actions run without confirmation.** Moving one eligible Finder file to Trash requires manual confirmation within 15 seconds. Stopping cannot undo an action already sent.
 
 For typed commands and a preview without desktop control, run `python3 -m airstep --open`. See the [user guide](docs/guide.md) for the separate web app, platform setup and tests.

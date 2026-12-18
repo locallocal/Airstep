@@ -2,7 +2,7 @@
 @interface AirSettings : NSObject <NSWindowDelegate>
 @property(strong) NSWindow *window;
 @property(strong) NSPopUpButton *provider, *language;
-@property(strong) NSTextField *model, *port, *detail, *status, *keyLabel, *hint;
+@property(strong) NSTextField *model, *port, *detail, *status, *keyLabel, *hint, *modelLabel;
 @property(strong) NSSecureTextField *apiKey;
 @property(strong) NSButton *consent, *images, *audio, *save, *only;
 @property(copy) NSArray<NSString *> *ids;
@@ -50,15 +50,19 @@ static AirSettings *preferences;
     [body addSubview:logo];
     [self label:@"模型与语音" rect:NSMakeRect(93,526,420,27) size:20 bold:YES];
     [self label:@"设置期间暂停监听。服务与共享选择仅本次运行有效。" rect:NSMakeRect(94,500,435,22) size:13 bold:NO];
-    self.ids = @[@"local",@"codex",@"realtime",@"openai",@"anthropic",@"gemini",@"qwen",@"openrouter",@"custom"];
+    self.ids = @[@"local",@"codex",@"realtime",@"openai",@"anthropic",@"gemini",@"qwen",@"openrouter",@"custom",
+        @"gemini-live",@"gemini-duplex",@"qwen-live",@"doubao-live",@"minicpm-live",@"minicpm-video"];
     self.provider = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(142,440,383,32)];
     [self.provider addItemsWithTitles:@[@"本机视觉服务",@"Codex CLI",@"OpenAI Realtime · 实时音画",
-        @"OpenAI",@"Anthropic",@"Google Gemini",@"通义千问 · 国际",@"OpenRouter",@"自定义兼容服务"]];
+        @"OpenAI",@"Anthropic",@"Google Gemini",@"通义千问 · 国际",@"OpenRouter",@"自定义兼容服务",
+        @"Google Gemini Live · 实时音画",@"Google Gemini Live Duplex · 实时音画",
+        @"千问 Qwen3.8 Omni Flash Realtime · 北京",@"豆包 Seed Realtime · 实时音画",
+        @"MiniCPM-o 4.5 · 本机多模态会话",@"MiniCPM-o 4.5 · 本机视频流"]];
     self.provider.target = self;
     self.provider.action = @selector(select:);
     [body addSubview:self.provider];
     [self label:@"视觉服务" rect:NSMakeRect(30,445,110,22) size:13 bold:YES];
-    [self label:@"模型名称" rect:NSMakeRect(30,402,110,22) size:13 bold:YES];
+    self.modelLabel = [self label:@"模型名称" rect:NSMakeRect(30,402,110,22) size:13 bold:YES];
     self.model = [self field:@"模型名称" rect:NSMakeRect(145,399,257,26)];
     self.port = [self field:@"本机端口" rect:NSMakeRect(410,399,111,26)];
     [self label:@"听写语言" rect:NSMakeRect(30,358,110,22) size:13 bold:YES];
@@ -105,7 +109,13 @@ static AirSettings *preferences;
 - (void)select:(id)sender {
     NSInteger i = self.provider.indexOfSelectedItem;
     if (i<0) return;
-    BOOL local = i==0, live = i==2;
+    NSString *provider = self.ids[i];
+    NSDictionary *models = @{@"realtime":@"gpt-realtime-2.1", @"gemini-live":@"gemini-live-1",
+        @"gemini-duplex":@"gemini-live-duplex-1", @"doubao-live":@"Doubao-Seed-Realtime-1.0",
+        @"minicpm-live":@"MiniCPM-o 4.5", @"minicpm-video":@"MiniCPM-o 4.5", @"qwen-live":@""};
+    BOOL google = [provider hasPrefix:@"gemini"], mini = [provider hasPrefix:@"minicpm-"];
+    BOOL qwen = [provider isEqual:@"qwen-live"];
+    BOOL local = i==0, live = models[provider]!=nil;
     self.consent.state = self.images.state = self.audio.state = NSControlStateValueOff;
     self.images.enabled = self.consent.enabled = !local;
     self.only.hidden = !live;
@@ -113,23 +123,33 @@ static AirSettings *preferences;
     self.audio.hidden = !live;
     self.audio.enabled = live;
     self.apiKey.stringValue = @"";
-    self.apiKey.hidden = self.keyLabel.hidden = i<2;
+    self.apiKey.hidden = self.keyLabel.hidden = i<2 || mini;
     self.hint.stringValue = local ? @"本机服务无需 API Key。" : i==1 ? @"使用 Codex 已有登录，无需 API Key。" :
+        mini ? @"仅连接 127.0.0.1。请填写 Realtime Gateway 的端口。" :
+        qwen ? @"按北京地域业务空间分别保存密钥，与通义千问国际站分开。" :
+        google ? @"保存在 Mac 钥匙串中。Gemini 与 Gemini Live 共用此密钥。" :
         ((i==2 || i==3) ? @"保存在 Mac 钥匙串中。OpenAI 与 Realtime 共用此密钥。" :
           @"保存在 Mac 钥匙串中，仅供所选服务使用。");
-    self.port.hidden = !local;
-    self.model.frame = NSMakeRect(145,399,local ? 257 : 376,26);
-    self.port.enabled = local;
-    self.model.enabled = !live;
-    self.model.stringValue = live ? @"gpt-realtime-2.1" : @"";
+    self.port.hidden = !local && !mini;
+    self.model.frame = NSMakeRect(145,399,(local || mini) ? 257 : 376,26);
+    self.port.enabled = local || mini;
+    self.model.enabled = !live || qwen;
+    self.modelLabel.stringValue = qwen ? @"业务空间 ID" : @"模型名称";
+    self.model.stringValue = models[provider] ?: @"";
     self.port.stringValue = @"";
-    self.model.placeholderString = i==1 ? @"留空使用账户默认模型" : @"支持图片的模型名称";
+    self.model.placeholderString = qwen ? @"北京地域 Workspace ID，不含域名" : i==1 ? @"留空使用账户默认模型" : @"支持图片的模型名称";
     self.detail.stringValue = @[@"仅连接 127.0.0.1，发送转写和全屏画面。两项均留空可断开模型。",
         @"通过本机已登录的 Codex 发送图片和转写。使用账户额度，不发送麦克风录音。",
         @"api.openai.com · 唤醒后持续传输音画，按量计费。",
         @"api.openai.com · 使用服务商 API，可能计费",@"api.anthropic.com · 使用服务商 API，可能计费",
         @"generativelanguage.googleapis.com · 使用服务商 API，可能计费",@"dashscope-intl.aliyuncs.com · 使用服务商 API，可能计费",
-        @"openrouter.ai · 使用服务商 API，可能计费",@"按 AIRSTEP_API_BASE 地址分别保存密钥。请确认该地址可信。"][i];
+        @"openrouter.ai · 使用服务商 API，可能计费",@"按 AIRSTEP_API_BASE 地址分别保存密钥。请确认该地址可信。",
+        @"generativelanguage.googleapis.com · 唤醒后发送音画，可能计费。",
+        @"generativelanguage.googleapis.com · 英语优先，静音也可能计费。",
+        @"cn-beijing.maas.aliyuncs.com · 唤醒后发送音画，可能计费。",
+        @"openspeech.bytedance.com · 唤醒后发送音画，可能计费。",
+        @"按步骤发送音频和画面。请确认本机网关可信并检查其录制设置。",
+        @"每步重新连接本机视频流，可能较慢。请检查网关的录制设置。"][i];
     self.status.stringValue = @"保存后请从菜单栏恢复监听。";
     self.status.textColor = NSColor.secondaryLabelColor;
 }

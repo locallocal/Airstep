@@ -23,7 +23,7 @@ def stage(binary, output, system):
                     CFBundleIconFile="Airstep.icns", CFBundleIdentifier="local.airstep.rust.desktop",
                     CFBundleVersion="0.7.0", CFBundleShortVersionString="0.7.0",
                     CFBundleExecutable="Airstep", CFBundlePackageType="APPL",
-                    NSMicrophoneUsageDescription="启动后监听语音。单独启用实时音画会将唤醒后的语音及最多 0.6 秒前置音频发送至 OpenAI。右键点菜单栏 A 停止。",
+                    NSMicrophoneUsageDescription="启动后监听语音。单独启用实时音画会将唤醒后的语音及最多 0.6 秒前置音频发送至所选实时模型服务。右键点菜单栏 A 停止。",
                     NSSpeechRecognitionUsageDescription="设备端实时转写。选择外部模型会发送唤醒指令的转写和画面。",
                     LSMinimumSystemVersion="12.0", LSUIElement=True, NSHighResolutionCapable=True)
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))

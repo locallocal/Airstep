@@ -36,7 +36,9 @@ int main(int argc, char **argv) {
                         if (distance<100 && distance>20) near=YES;
                         if (i==15) printf("badge to cursor %.1f pt\n",distance);
                     }
-                    if (w==552 && h>=502) form = YES;
+                    // On macOS 27.2 a 552 x 580 AppKit content view has a
+                    // 552 x 612 frame, reported as 542 x 600 by WindowServer.
+                    if ((w==552 && h>=580) || (w==542 && h==600)) form = YES;
                     if (!settings && (w > 48 || h > 48)) unexpected = YES;
                 }
             }

@@ -34,6 +34,9 @@ class Decision:
 
 class Stream:
     """Serialize audio and goals, keep one optional frame, prioritize cancellation."""
+    interleave_media = True
+    failure = FAILED
+
     def __init__(self, proc):
         self.proc = proc
         self.audio = self.media = self.epoch = 0
@@ -83,7 +86,7 @@ class Stream:
         kind, value = message
         with self.cv:
             if self.closed.is_set():
-                raise ValueError(FAILED)
+                raise ValueError(self.failure)
             if kind=="v":
                 stamp, image = value if isinstance(value,tuple) else (0,value)
                 if stamp and stamp<=max(self.authority,self.latest):
@@ -110,6 +113,13 @@ class Stream:
                 now = monotonic()
                 pending = self.waiting
                 delay = 180
+                if pending and not self.interleave_media:
+                    # Serialize manual turns while letting protocol replies pass.
+                    if self.ordered and self.ordered[0][0]=="receipt":
+                        return self.ordered.popleft()
+                    if not self.cv.wait(timeout=delay):
+                        return
+                    continue
                 if pending and pending.cancelled:
                     delay = 3-(now-pending.cancelled)
                     if delay<=0:
@@ -303,34 +313,46 @@ class Stream:
             self.close()
             raise ValueError("实时决策超时，已停止。") from None
         if not answer or self.closed.is_set():
-            raise ValueError("旧指令已取消。" if req.cancelled else FAILED)
+            raise ValueError("旧指令已取消。" if req.cancelled else self.failure)
         return answer
 
 
 class Realtime(LocalModel):
     kind = "realtime"
+    model_id = "gpt-realtime-2.1"
+    provider = "OpenAI"
+    key_env = "OPENAI_API_KEY"
+    helper = "--realtime-stdio"
+    scope = ""
+    failure = FAILED
+
+    def _stream(self, proc):
+        return Stream(proc)
 
     def __init__(self, *, credential=None, preflight=False):
-        super().__init__(None, "gpt-realtime-2.1")
+        super().__init__(None, self.model_id)
         if sys.platform!="darwin" or not os.getenv("AIRSTEP_VISION"):
             raise ValueError("实时音画当前需要 macOS 原生应用。")
-        self._credential = None if preflight else credential or os.getenv("OPENAI_API_KEY")
-        if not preflight and (not self._credential or len(self._credential)>2048 or
+        self._credential = None if preflight else credential or (os.getenv(self.key_env) if self.key_env else "")
+        if not preflight and self.key_env and (not self._credential or len(self._credential)>2048 or
                               any(not 33<=ord(c)<=126 for c in self._credential)):
-            raise ValueError("请填写有效的 OpenAI API Key，Codex 登录无法代替。")
+            raise ValueError(f"请填写有效的 {self.provider} API Key，Codex 登录无法代替。")
         self.stream = None
         self.active = False
 
     def media(self, data):
         if data=="begin":
+            if self._credential is None:
+                return
             if not self.stream or self.stream.closed.is_set():
                 try:
-                    proc = subprocess.Popen([os.environ["AIRSTEP_VISION"],"--realtime-stdio"],
+                    proc = subprocess.Popen([os.environ["AIRSTEP_VISION"],self.helper],
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                         env={})
-                    proc.stdin.write(self._credential.encode("ascii")+b"\n")
+                    line = self._credential + ("\t"+self.scope if self.scope else "")
+                    proc.stdin.write(line.encode("ascii")+b"\n")
                     proc.stdin.flush()
-                    self.stream = Stream(proc)
+                    self.stream = self._stream(proc)
                 except OSError:
                     self.cancel()
                     return
@@ -362,7 +384,7 @@ class Realtime(LocalModel):
     def decide_desktop(self, task, instructions, detail, image, *, ticket=None, frame=0, captured=0):
         stream = self.stream
         if not self.active or not stream:
-            raise ValueError(FAILED)
+            raise ValueError(self.failure)
         if not ticket or ticket[0] is not stream:
             raise ValueError("旧指令已取消。")
         return stream.decide(detail,image,epoch=ticket[1],stamp=frame,captured=captured)

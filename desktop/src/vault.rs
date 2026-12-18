@@ -16,7 +16,10 @@ pub fn valid(key: &str) -> bool {
 pub fn account(provider: &str, scope: &str) -> Result<String> {
     match (provider, scope) {
         ("openai" | "realtime", "") => Ok("openai".into()),
-        ("anthropic" | "gemini" | "qwen" | "openrouter", "") => Ok(provider.into()),
+        ("gemini" | "gemini-live" | "gemini-duplex", "") => Ok("gemini".into()),
+        ("anthropic" | "qwen" | "openrouter" | "doubao-live", "") => Ok(provider.into()),
+        ("qwen-live", hash) if hash.len()==64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            Ok(format!("qwen-live-{hash}")),
         ("custom", hash) if hash.len()==64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
             Ok(format!("custom-{hash}")),
         _ => Err("服务或密钥作用域无效。"),
@@ -75,9 +78,14 @@ mod tests {
     #[test]
     fn isolated_accounts() {
         assert_eq!(account("openai",""),account("realtime",""));
+        assert_eq!(account("gemini-live",""),account("gemini",""));
+        assert_eq!(account("gemini-duplex",""),account("gemini",""));
+        assert_ne!(account("qwen-live",&"a".repeat(64)),account("qwen-live",&"b".repeat(64)));
+        assert_ne!(account("qwen-live",&"a".repeat(64)),account("qwen",""));
+        assert_ne!(account("doubao-live",""),account("gemini",""));
         assert_ne!(account("openai",""),account("gemini",""));
         assert_ne!(account("custom",&"0".repeat(64)),account("custom",&"a".repeat(64)));
-        for key in ["custom","codex","local","unknown"] { assert!(account(key,"").is_err()); }
+        for key in ["custom","codex","local","minicpm-live","minicpm-video","qwen-live","unknown"] { assert!(account(key,"").is_err()); }
         assert!(account("openai","wrong").is_err());
     }
     #[test]

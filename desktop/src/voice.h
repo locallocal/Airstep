@@ -50,6 +50,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
 @property (strong) SFSpeechRecognitionTask *task;
 @property (strong) NSTimer *deadline, *silence;
 @property (copy) NSString *language, *partial;
+@property double pcmRate;
 @property (copy) void (^pcm)(NSData *);
 @property (copy) void (^update)(NSString *, AirStage);
 @property NSUInteger serial, failures;
@@ -191,7 +192,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
         self.speechStart=0;
         self.level = meter;
         self.listeningSince = NSProcessInfo.processInfo.systemUptime;
-        AirPCM *track = self.pcm ? [[AirPCM alloc] initWithFormat:format] : nil;
+        AirPCM *track = self.pcm ? [[AirPCM alloc] initWithFormat:format rate:self.pcmRate] : nil;
         if (self.pcm && !track) { [self fail:@"音频转换不可用。"]; return; }
         track.output = ^(NSData *data) {
             if (token==self.serial && self.active && self.pcm) self.pcm(data);

@@ -22,6 +22,7 @@ __block double started = 0;
 [NSTimer scheduledTimerWithTimeInterval:0.005 repeats:YES block:^(NSTimer *test) {
     if (++ticks > 7500 || (stage>1 && stage<6 && !working && !(stage==2 && trials<2 && uptime()-started<.4))) { fprintf(stderr,"failed stage %d: %s\n",stage,panel.message.stringValue.UTF8String); exit(1); }
     if (stage==20 && preferences.window.visible) {
+        NSCAssert(NSEqualSizes(preferences.window.contentView.bounds.size, NSMakeSize(552,580)),@"full form");
         [preferences.provider selectItemAtIndex:2];
         [preferences select:nil];
         NSCAssert(preferences.audio.enabled && !preferences.only.hidden, @"live audio requires separate grant");
@@ -104,6 +105,32 @@ __block double started = 0;
         NSCAssert(decisionPicturesOnly && [panel.mode containsString:@"Realtime"] && !panel.voice.active,
                   @"shared OpenAI vault entry and decision pictures only");
         puts("PASS Realtime shares OpenAI key in simulated vault, separate consent, optional stream disabled");
+        panel.send(Full,NULL);
+        stage=30;
+        return;
+    }
+    if (stage>=30 && stage<42 && stage%2==0 && preferences.window.visible) {
+        NSString *provider = @[@"gemini-live",@"gemini-duplex",@"qwen-live",@"doubao-live",@"minicpm-live",@"minicpm-video"][(stage-30)/2];
+        [preferences.provider selectItemAtIndex:[preferences.ids indexOfObject:provider]];
+        [preferences select:nil];
+        NSCAssert(preferences.audio.enabled && !preferences.audio.state && !preferences.images.state &&
+                  !preferences.consent.state && !preferences.apiKey.stringValue.length,@"fresh consent");
+        NSCAssert(preferences.model.enabled==[provider isEqual:@"qwen-live"],@"fixed model");
+        sampleView(preferences.window.contentView,[provider stringByAppendingString:@".png"]);
+        if (stage==34) preferences.model.stringValue=@"ws-offline";
+        if (stage>=38) {
+            NSCAssert(preferences.apiKey.hidden && preferences.port.enabled,@"local only");
+            preferences.port.stringValue=@"19998";
+        } else if (stage!=32) preferences.apiKey.stringValue=@"dummy-live-test";
+        preferences.consent.state=preferences.images.state=preferences.audio.state=NSControlStateValueOn;
+        [preferences.save performClick:nil];
+        stage++;
+        return;
+    }
+    if (stage>=31 && stage<42 && stage%2==1 && !preferences.window.visible) {
+        NSCAssert(liveMode(panel.mode) && !panel.voice.active && panel.external,@"paused and wake gated");
+        printf("PASS native settings, simulated key storage, no recording: %s\n",panel.mode.UTF8String);
+        if (++stage<42) { panel.send(Full,NULL); return; }
         [test invalidate];
         puts("PASS native settings: realtime, Codex sharing gate, local save and reopen");
         [panel quit:nil];
@@ -150,10 +177,14 @@ __block double started = 0;
         AVAudioPCMBuffer *pcm = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt frameCapacity:1024];
         pcm.frameLength = 1024;
         for (int i=0;i<1024;i++) pcm.floatChannelData[0][i]=.1f;
-        AirPCM *converter = [[AirPCM alloc] initWithFormat:fmt];
+        AirPCM *converter = [[AirPCM alloc] initWithFormat:fmt rate:24000];
         NSData *converted = [converter convert:pcm];
         NSCAssert(converted.length>800 && converted.length<=1024,@"24 kHz mono conversion");
         printf("PASS synthetic 48 kHz -> 24 kHz PCM16 %lu bytes\n",(unsigned long)converted.length);
+        converter = [[AirPCM alloc] initWithFormat:fmt rate:16000];
+        converted = [converter convert:pcm];
+        NSCAssert(converted.length>500 && converted.length<=684,@"16 kHz mono conversion");
+        puts("PASS synthetic 48 kHz -> 16 kHz PCM16");
         observeLevel(meter,pcm,mach_absolute_time());
         NSCAssert(panel.voice.hearing, @"signal");
         NSCAssert(endpointDelay(-1)==.42 && endpointDelay(.8)==.42 &&

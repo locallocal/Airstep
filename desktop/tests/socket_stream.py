@@ -12,12 +12,16 @@ from pathlib import Path
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from airstep.realtime import Stream
+from airstep.live_models import GeminiLive, GeminiDuplex, QwenLive, Doubao, MiniLive, MiniVideo
+from tests.live_peer import peer, exchange
 
 
 class Peer(socketserver.StreamRequestHandler):
     def send(self, **kwargs):
         body = json.dumps(kwargs).encode()
-        self.wfile.write(b"\x81\x7e"+len(body).to_bytes(2,"big")+body)
+        op = b"\x82" if self.server.kind.startswith("gemini") else b"\x81"
+        size = bytes([len(body)]) if len(body)<126 else b"\x7e"+len(body).to_bytes(2,"big")
+        self.wfile.write(op+size+body)
 
     def handle(self):
         self.server.connections += 1
@@ -34,6 +38,12 @@ class Peer(socketserver.StreamRequestHandler):
         accept = base64.b64encode(hashlib.sha1(key).digest())
         self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n"
                          b"Upgrade: websocket\r\nSec-WebSocket-Accept: "+accept+b"\r\n\r\n")
+        messages = None
+        if self.server.kind:
+            messages = peer(self.server.kind)
+            initial = next(messages)
+            if initial:
+                self.send(**initial)
         body = bytearray()
         while True:
             head = self.rfile.read(2)
@@ -49,6 +59,10 @@ class Peer(socketserver.StreamRequestHandler):
                 continue
             data = json.loads(body)
             body.clear()
+            if messages:
+                for event in exchange(messages,data):
+                    self.send(**event)
+                continue
             kind = data["type"]
             self.server.events.append(kind)
             if kind=="session.update":
@@ -69,6 +83,7 @@ if __name__=="__main__":
         subprocess.run(["clang","-fobjc-arc","-framework","Foundation","desktop/tests/socket.m","-o",exe],check=True)
         server.connections, server.events = 0, []
         server.image=threading.Event()
+        server.kind=""
         threading.Thread(target=server.serve_forever,daemon=True).start()
         proc = subprocess.Popen([exe,str(server.server_address[1])],stdin=subprocess.PIPE,stdout=subprocess.PIPE,env={})
         stream = Stream(proc)
@@ -86,4 +101,19 @@ if __name__=="__main__":
         finally:
             stream.close()
             proc.wait(timeout=3)
-            server.shutdown()
+        for model in (GeminiLive,GeminiDuplex,Doubao,QwenLive,MiniLive,MiniVideo):
+            server.kind = kind = model.kind
+            proc = subprocess.Popen([exe,str(server.server_address[1])],stdin=subprocess.PIPE,stdout=subprocess.PIPE,env={})
+            stream = model.stream_class(proc)
+            try:
+                stream.enqueue(("a",base64.b64encode(bytes(4800)).decode()))
+                for n in range(1 if model is MiniVideo else 2):
+                    frame = "data:image/jpeg;base64,"+base64.b64encode(b"\xff\xd8"+os.urandom(90000)+b"\xff\xd9").decode()
+                    raw = stream.decide(json.dumps({"goal":"fixture"}),frame,stamp=n+1)
+                    assert json.loads(raw)["action"]==("done" if n else "open")
+                print("PASS Foundation WebSocket · loopback ·",kind,"decisions",n+1,flush=True)
+            finally:
+                stream.close()
+                proc.wait(timeout=3)
+        assert server.connections==7
+        server.shutdown()

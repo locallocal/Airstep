@@ -129,6 +129,7 @@ static void observeFrame(NSString *goal) {
         earlySent = NO;
         speculative = NO;
     }
+    BOOL smallJPEG = [panel.mode containsString:@"Qwen Realtime"];
     id snapshot = screen.frame;
     NSUInteger token = turnID;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
@@ -136,8 +137,15 @@ static void observeFrame(NSString *goal) {
             NSBitmapImageRep *image = [[NSBitmapImageRep alloc] initWithCGImage:(__bridge CGImageRef)snapshot];
             NSData *jpg = [image representationUsingType:NSBitmapImageFileTypeJPEG
                 properties:@{NSImageCompressionFactor:@0.68}];
+            if (smallJPEG) {
+                for (NSNumber *quality in @[@.50,@.36,@.24,@.12]) {
+                    if (jpg.length<=196608) break;
+                    jpg = [image representationUsingType:NSBitmapImageFileTypeJPEG
+                        properties:@{NSImageCompressionFactor:quality}];
+                }
+            }
             NSString *packet = nil;
-            if (jpg && jpg.length<=1500000) {
+            if (jpg && jpg.length<=(smallJPEG ? 196608 : 1500000)) {
                 NSMutableDictionary *data = [@{@"goal":goal, @"partial":@(partial),
                     @"frame":@(frame), @"captureTime":@(captureTime), @"task":@(token), @"revision":@(utterance),
                     @"decision":@(serial), @"focus":focus, @"jpeg":[jpg base64EncodedStringWithOptions:0]} mutableCopy];
