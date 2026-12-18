@@ -1,5 +1,6 @@
 """Mac fixture only. Synthetic images, scripted responses, no sensor, input or external provider."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import argparse
 import json
 import re
 import subprocess
@@ -13,6 +14,7 @@ class Fixture(BaseHTTPRequestHandler):
     calls = 0
     slow = None
     corrected = None
+    model_ms = 0
 
     def log_message(self, *args):
         pass
@@ -43,6 +45,8 @@ class Fixture(BaseHTTPRequestHandler):
             assert goal["focus"]=="address"
         action, value = (prior+[["done",""]])[stage]
         Fixture.calls += 1
+        if Fixture.model_ms:
+            time.sleep(Fixture.model_ms/1000)
         self.answer(action,value,bool(stage))
 
     def answer(self,action,value,verified):
@@ -55,6 +59,11 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model-ms",type=int,default=0,help="Extra delay per valid scripted decision (0–100 ms)")
+    Fixture.model_ms=parser.parse_args().model_ms
+    if not 0<=Fixture.model_ms<=100:
+        parser.error("Use 0–100 ms to stay within the native test watchdog.")
     with ThreadingHTTPServer(("127.0.0.1",0),Fixture) as server:
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
@@ -65,6 +74,7 @@ if __name__=="__main__":
             server.shutdown()
         assert Fixture.calls==150
         assert 0 < Fixture.corrected-Fixture.slow < .8
+        print("Simulated model delay per decision:",Fixture.model_ms,"ms")
         print("revised request arrived", round((Fixture.corrected-Fixture.slow)*1000,2),"ms after old request (held for 800 ms)")
         print(result.stdout)
         for metric in ("to_dispatch","to_verdict"):

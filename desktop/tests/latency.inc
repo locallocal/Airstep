@@ -12,6 +12,7 @@ static void fixtureFrame(int shade) {
     panel.screen.last = fingerprint((__bridge CGImageRef)snapshot);
     panel.screen.newest = mach_absolute_time();
     panel.screen.time = uptime();
+    if (panel.screen.frameChanged) panel.screen.frameChanged();
 }
 static AirTrash *fixtureFile(ino_t inode) {
     AirTrash *file = AirTrash.new;

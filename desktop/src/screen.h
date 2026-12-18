@@ -30,6 +30,7 @@ static BOOL different(NSData *a, NSData *b) {
 @property(strong) NSData *last, *before;
 @property(strong) NSTimer *timer;
 @property(copy) void (^report)(NSString *);
+@property(copy) void (^frameChanged)(void);
 @property NSUInteger generation, check;
 @property BOOL active, busy;
 @property CGDirectDisplayID display;
@@ -58,6 +59,7 @@ static BOOL different(NSData *a, NSData *b) {
     self.frame = frame;
     self.time = NSProcessInfo.processInfo.systemUptime;
     self.last = signature;
+    if (self.frameChanged) self.frameChanged();
     if (self.before && stamp > self.actionStamp && different(self.before,signature)) {
         self.before = nil;
         self.report(@"已检测到画面变化");

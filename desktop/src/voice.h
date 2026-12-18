@@ -14,6 +14,12 @@
 @end
 @implementation AirLevel
 @end
+// A late transcript can already include part of the quiet interval. Keep a
+// separate minimum for text revisions and fall back if the meter is stale.
+static double endpointDelay(double quiet) {
+    if (quiet<0 || quiet>.75) return .42;
+    return MAX(.20,.42-quiet);
+}
 static void observeLevel(AirLevel *meter, AVAudioPCMBuffer *buf, uint64_t stamp) {
     float *const *samples = buf.floatChannelData;
     if (!samples || !buf.frameLength) return;
@@ -51,6 +57,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
 - (void)stop;
 - (void)start;
 - (BOOL)hearing;
+- (double)quietSeconds;
 @end
 
 @implementation AirVoice
@@ -126,7 +133,9 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
 }
 
 - (void)endIfQuiet {
-    if (self.hearing) self.silence = [self after:0.09 run:^{ [self endIfQuiet]; }];
+    double quiet = [self quietSeconds];
+    if (quiet>=0 && quiet<.42)
+        self.silence = [self after:MAX(.01,.42-quiet) run:^{ [self endIfQuiet]; }];
     else [self finishAudio];
 }
 
@@ -147,7 +156,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
         self.update(text,Partial);
         if (token != self.serial) return;
         // Endpoint on quiet audio, independent of the words being spoken.
-        self.silence = [self after:0.42 run:^{ [self endIfQuiet]; }];
+        self.silence = [self after:endpointDelay([self quietSeconds]) run:^{ [self endIfQuiet]; }];
     }
 }
 
@@ -230,14 +239,16 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
     self.deadline = [self after:45 run:^{ [self finishAudio]; }];
 }
 
-- (BOOL)hearing {
+- (double)quietSeconds {
     AirLevel *level = self.level;
-    if (!level) return NO;
+    if (!level) return -1;
     uint64_t last = atomic_load_explicit(&level->lastSound,memory_order_relaxed);
-    if (!last) return NO;
-    mach_timebase_info_data_t base;
-    mach_timebase_info(&base);
-    return (mach_absolute_time()-last)*(double)base.numer/base.denom < 300000000;
+    if (!last) return -1;
+    return [AVAudioTime secondsForHostTime:mach_absolute_time()-last];
+}
+- (BOOL)hearing {
+    double quiet=[self quietSeconds];
+    return quiet>=0 && quiet<.30;
 }
 
 - (NSString *)diagnostic {

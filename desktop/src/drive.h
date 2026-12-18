@@ -15,29 +15,38 @@ static BOOL defaultBrowser(void) {
     return app && [app.standardizedURL isEqual:airDestination(7).standardizedURL];
 }
 
-// Never send Return to a web document or arbitrary form. Require a text
-// control in the default browser's own toolbar, outside all AXWebArea nodes.
-static BOOL addressBar(id field, id window) {
-    if (!field || !window || !defaultBrowser() ||
-        ![axValue(field,kAXWindowAttribute) isEqual:window] ||
-        ![axValue(field,kAXRoleAttribute) isEqual:@"AXTextField"] ||
-        ![axValue(field,kAXEnabledAttribute) isEqual:@YES] ||
-        [axValue(field,kAXSubroleAttribute) isEqual:@"AXSecureTextField"]) return NO;
-    // Browser toolbar labels differ by locale. Exclude secondary fields
-    // unless the accessibility tree can identify the location field.
-    NSString *label = [NSString stringWithFormat:@"%@ %@ %@",axValue(field,kAXIdentifierAttribute) ?: @"",
-        axValue(field,kAXDescriptionAttribute) ?: @"", axValue(field,kAXTitleAttribute) ?: @""];
-    BOOL location = NO;
-    for (NSString *part in @[@"address",@"location",@"omnibox",@"url",@"地址",@"网址",@"智能搜索"]) {
-        if ([label localizedCaseInsensitiveContainsString:part]) { location=YES; break; }
+static BOOL locationField(NSArray *fields, id window) {
+    if (fields.count!=7 || ![fields[0] isEqual:window] ||
+        ![fields[1] isEqual:@"AXTextField"] || ![fields[2] isEqual:@YES] ||
+        [fields[3] isEqual:@"AXSecureTextField"]) return NO;
+    // Optional attributes may be AX errors. Only match actual strings.
+    for (NSUInteger i=4;i<7;i++) {
+        if (![fields[i] isKindOfClass:NSString.class]) continue;
+        for (NSString *part in @[@"address",@"location",@"omnibox",@"url",@"地址",@"网址",@"智能搜索"]) {
+            if ([fields[i] localizedCaseInsensitiveContainsString:part]) return YES;
+        }
     }
-    if (!location) return NO;
+    return NO;
+}
+
+// Batch attributes per node, without caching across observations or input.
+// Require a text control in the default browser's own toolbar.
+static BOOL addressBar(id field, id window) {
+    if (!field || !window || CFGetTypeID((__bridge CFTypeRef)field)!=AXUIElementGetTypeID() ||
+        !defaultBrowser()) return NO;
+    NSArray *fields = attributes((__bridge AXUIElementRef)field,
+        @[@"AXWindow",@"AXRole",@"AXEnabled",@"AXSubrole",@"AXIdentifier",@"AXDescription",@"AXTitle"]);
+    if (!locationField(fields,window)) return NO;
     BOOL toolbar = NO;
-    for (int i=0;i<16 && field;i++,field=axValue(field,kAXParentAttribute)) {
-        NSString *role = axValue(field,kAXRoleAttribute);
+    for (int i=0;i<16 && field;i++) {
+        if (CFGetTypeID((__bridge CFTypeRef)field)!=AXUIElementGetTypeID()) return NO;
+        NSArray *node = attributes((__bridge AXUIElementRef)field,@[@"AXRole",@"AXParent"]);
+        NSString *role = node[0];
+        if (![role isKindOfClass:NSString.class]) return NO;
         if ([role isEqual:@"AXWebArea"] || [role isEqual:@"AXSheet"]) return NO;
         if ([role isEqual:@"AXToolbar"]) toolbar = YES;
         if ([field isEqual:window]) return toolbar;
+        field=node[1];
     }
     return NO;
 }

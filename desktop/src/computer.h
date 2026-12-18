@@ -16,7 +16,15 @@ static NSData *baseline, *candidate;
 static CGDirectDisplayID turnDisplay;
 static pid_t observedPID;
 static id observedWindow, observedField;
-static double feedbackDeadline, settleAt;
+static double feedbackDeadline, settleAt, feedbackWake, nextSample;
+static BOOL candidateSubtle;
+static NSUInteger feedbackTimer;
+static void endFeedback(void) {
+    panel.screen.frameChanged = nil;
+    candidate = nil;
+    feedbackWake = 0;
+    ++feedbackTimer;
+}
 static double uptime(void) { return NSProcessInfo.processInfo.systemUptime; }
 
 static double finalAt, capturedAt, sentAt;
@@ -28,6 +36,7 @@ static void timing(const char *name, double start) {
 #import "stream.h"
 #import "feedback.h"
 static void invalidateTurn(void) {
+    endFeedback();
     endMedia();
     forgetResume();
     revising=resumeRequest=dispatchPending=NO;
@@ -151,36 +160,52 @@ static void observeFrame(NSString *goal) {
 
 static void checkFeedback(void) {
     AirScreen *screen = panel.screen;
-    if (!working) return;
-    if (uptime()>=feedbackDeadline || !screen.active || screen.display!=turnDisplay) {
+    if (!working || !screen.frameChanged) return;
+    double now = uptime();
+    if (now>=feedbackDeadline || !screen.active || screen.display!=turnDisplay) {
         abortTurn(@"未观察到稳定的新画面，无法验证。");
         return;
     }
-    // Small focus/text updates can fall below the ordinary motion threshold.
-    // The model must still see and verify a distinct post-input JPEG.
-    BOOL changed = different(baseline,screen.last);
-    BOOL subtle = uptime()-actionAt>.12 && screen.last && ![screen.last isEqual:baseline];
-    if (screen.newest>afterStamp && (changed || subtle)) {
-        if (!candidate || different(candidate,screen.last)) {
+    // Start measuring stability on frame arrival, including during the
+    // grace period for small changes. No action can use a pre-input frame.
+    double wake = feedbackDeadline;
+    if (screen.newest>afterStamp && screen.frame && screen.last && ![screen.last isEqual:baseline]) {
+        BOOL subtle = !different(baseline,screen.last);
+        if (!candidate || subtle!=candidateSubtle || different(candidate,screen.last) ||
+            (subtle && ![candidate isEqual:screen.last])) {
+            if (!candidate) timing("dispatch_to_first_change",actionAt);
             candidate = screen.last;
-            settleAt = uptime()+.040;
-        } else if (uptime()>=settleAt) {
+            candidateSubtle = subtle;
+            settleAt = now+.040;
+        }
+        double ready = subtle ? MAX(settleAt,actionAt+.120) : settleAt;
+        if (now>=ready) {
+            endFeedback();
             shadowFeedback(screen.last);
-            candidate = nil;
             if (earlySent && !speechFinal) {
                 feedbackReady = YES;
                 [panel caption:@"正在听后半句…"];
             } else observeFrame(@"");
             return;
         }
+        wake = MIN(wake,ready);
     } else candidate = nil;
 #if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
-    if (!screen.stream && !screen.busy) [screen sample];
+    if (!screen.stream && !screen.busy && now>=nextSample) {
+        nextSample=now+.032;
+        [screen sample];
+    }
+    // Retain a watchdog for idle streams, capture errors and display changes.
+    wake = MIN(wake,now+(screen.stream ? .100 : .032));
 #endif
-    NSUInteger token = turnID;
-    double delay = candidate ? MIN(.016,MAX(.001,settleAt-uptime())) : .012;
+    if (feedbackWake && feedbackWake<=wake) return;
+    feedbackWake = wake;
+    NSUInteger token = ++feedbackTimer;
+    double delay = MAX(.001,wake-uptime());
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-        if (token==turnID) checkFeedback();
+        if (token!=feedbackTimer) return;
+        feedbackWake=0;
+        checkFeedback();
     });
 }
 static void didInput(BOOL sent) {
@@ -207,6 +232,8 @@ static void didInput(BOOL sent) {
     }
     [panel caption:@"正在核对画面…"];
     feedbackDeadline = uptime()+4;
+    nextSample=0;
+    panel.screen.frameChanged = ^{ checkFeedback(); };
     checkFeedback();
 }
 

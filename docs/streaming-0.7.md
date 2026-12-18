@@ -2,6 +2,8 @@
 
 2026-12-16，macOS ARM64 本地实验构建。与[上一版记录](native-streaming.md)分开计量。没有上传真实画面、调用付费服务、写入系统密钥库或更改授权。
 
+后续的本地耗时对照见[桌面操作耗时复测](latency-0.7.md)。
+
 ## 从应用中使用
 
 1. 在 Mac 上退出旧实例，打开本地构建的 `build/desktop/Airstep.app`，从菜单栏 A 进入“模型与服务”。Windows 展开托盘面板后按 Ctrl+M，Linux 从托盘打开相同选项。也可用 `--settings` 直接启动设置。设置期间暂停监听。

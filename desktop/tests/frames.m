@@ -39,7 +39,8 @@ int main(void) {
             AirScreen *screen = [AirScreen new];
             screen.active = YES;
             screen.bounds = NSMakeRect(-100000,-100000,200000,200000);
-            __block int count = 0, reports = 0;
+            __block int count = 0, reports = 0, changes = 0;
+            screen.frameChanged = ^{ changes++; };
             screen.report = ^(NSString *s) { (void)s; reports++; };
             AirFrames *sink = [AirFrames new];
             sink.deliver = ^(id image, NSData *sig, uint64_t stamp) {
@@ -54,6 +55,8 @@ int main(void) {
             emit(sink,3,255,SCFrameStatusIdle);
             drain();
             NSCAssert(count == 1 && screen.newest == 2 && screen.last.length==192*108, @"newest complete frame");
+            [screen accept:screen.frame signature:screen.last stamp:1];
+            NSCAssert(changes==1,@"rejected frames must not wake the feedback loop");
             screen.before = screen.last;
             screen.actionStamp = 5;
             emit(sink,4,255,SCFrameStatusComplete);
@@ -65,7 +68,7 @@ int main(void) {
             emit(sink,7,255,SCFrameStatusComplete);
             [screen stop];
             drain();
-            NSCAssert(!screen.frame && !screen.last && reports==1, @"no resurrection");
+            NSCAssert(!screen.frame && !screen.last && reports==1 && changes==3, @"no resurrection");
             puts("PASS: newest complete frame only, stale frame rejected, change verified, stop revokes queued delivery");
             return 0;
         }
