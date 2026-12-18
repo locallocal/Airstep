@@ -1,7 +1,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <Vision/Vision.h>
 
-// Full display under the pointer. No microphone stream, audio capture, files,
+// Pointer display, optionally filtered to the foreground application. No microphone stream, audio capture, files,
 // network or model transport. Retain at most one downscaled frame on main.
 static NSData *fingerprint(CGImageRef image) {
     NSMutableData *pixels = [NSMutableData dataWithLength:192*108];
@@ -32,14 +32,24 @@ static BOOL different(NSData *a, NSData *b) {
 @property(copy) void (^report)(NSString *);
 @property(copy) void (^frameChanged)(void);
 @property NSUInteger generation, check;
-@property BOOL active, busy;
+@property BOOL active, busy, appOnly;
+@property pid_t appPID;
 @property CGDirectDisplayID display;
 @property double time, refresh, started;
 @property NSRect bounds;
+- (BOOL)scopeCurrent;
 - (void)stop;
 - (void)sample;
 @end
 @implementation AirScreen
+- (BOOL)scopeCurrent {
+#if defined(AIR_E2E_TEST) || defined(AIR_VIEW_TEST)
+    return YES;
+#else
+    return !self.appOnly || (self.appPID>0 && self.appPID!=getpid() &&
+        self.appPID==NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
+#endif
+}
 - (void)endStream {
     if (@available(macOS 14.0,*)) {
         SCStream *stream = self.stream;
@@ -49,7 +59,7 @@ static BOOL different(NSData *a, NSData *b) {
 }
 - (void)accept:(id)frame signature:(NSData *)signature stamp:(uint64_t)stamp {
     if (!self.active || stamp <= self.newest) return;
-    if (IsSecureEventInputEnabled() || !NSPointInRect(NSEvent.mouseLocation,self.bounds)) {
+    if (![self scopeCurrent] || IsSecureEventInputEnabled() || !NSPointInRect(NSEvent.mouseLocation,self.bounds)) {
         self.frame = self.last = self.before = nil;
         self.newest = mach_absolute_time();
         self.check++;
@@ -116,7 +126,7 @@ static BOOL different(NSData *a, NSData *b) {
             }
         }
         if (!CGPreflightScreenCaptureAccess()) {
-            self.report(@"全屏识别需要屏幕录制权限 · 菜单栏 A 可查看设置");
+            self.report(@"画面识别需要屏幕录制权限 · 菜单栏阶梯图标可查看设置");
             return;
         }
         self.active = YES;
@@ -125,17 +135,28 @@ static BOOL different(NSData *a, NSData *b) {
             [self sample];
         }];
         [self sample];
-    } else self.report(@"全屏识别需要 macOS 14 或更高版本");
+    } else self.report(@"画面识别需要 macOS 14 或更高版本");
 }
 - (void)unavailable {
     [self stop];
-    self.report(@"全屏采集已暂停 · 请检查权限或显示器");
+    self.report(@"画面采集已暂停 · 请检查权限或显示器");
 }
 - (void)sample {
     if (@available(macOS 14.0,*)) {
         if (!self.active) return;
         double now = NSProcessInfo.processInfo.systemUptime;
         if (!CGPreflightScreenCaptureAccess()) { [self unavailable]; return; }
+        pid_t pid = self.appOnly ? NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier : 0;
+        if (pid!=self.appPID) {
+            self.generation++;
+            [self endStream];
+            self.triedStream=self.busy=NO;
+            self.appPID=pid;
+            self.filter=self.frame=self.last=self.before=nil;
+            self.time=0;
+            self.check++;
+        }
+        if (![self scopeCurrent]) return;
         if (self.busy) {
             if (now-self.started > 7) [self unavailable];
             return;
@@ -177,11 +198,21 @@ static BOOL different(NSData *a, NSData *b) {
                     for (SCDisplay *d in content.displays) if (d.displayID==display) chosen=d;
                     if (!chosen || error) { [self unavailable]; return; }
                     NSMutableArray *excluded = [NSMutableArray array];
+                    SCRunningApplication *front=nil;
                     for (SCRunningApplication *app in content.applications) {
-                        if (app.processID==getpid()) [excluded addObject:app];
+                        if (app.processID==pid) front=app;
+                        if (app.processID==getpid() || [@[@"com.apple.keychainaccess",@"com.apple.Passwords"]
+                            containsObject:app.bundleIdentifier]) [excluded addObject:app];
                     }
-                    self.filter = [[SCContentFilter alloc] initWithDisplay:chosen
-                        excludingApplications:excluded exceptingWindows:@[]];
+                    if (self.appOnly) {
+                        if (!front || [excluded containsObject:front] || ![self scopeCurrent]) return;
+                        self.filter = [[SCContentFilter alloc] initWithDisplay:chosen
+                            includingApplications:@[front] exceptingWindows:@[]];
+                    } else {
+                        self.filter = [[SCContentFilter alloc] initWithDisplay:chosen
+                            excludingApplications:excluded exceptingWindows:@[]];
+                    }
+                    if (!self.filter) { [self unavailable]; return; }
                     self.refresh = NSProcessInfo.processInfo.systemUptime;
                     [self sample];
                 });
@@ -233,7 +264,7 @@ static BOOL different(NSData *a, NSData *b) {
 }
 - (void)find:(NSString *)name {
     if (IsSecureEventInputEnabled() || !self.active || !self.frame || NSProcessInfo.processInfo.systemUptime-self.time > 1.5) {
-        self.report(@"没有可用的全屏画面 · 请检查屏幕录制权限");
+        self.report(@"没有可用的屏幕画面 · 请检查屏幕录制权限");
         return;
     }
     NSUInteger token = self.generation, request = ++lookupID;

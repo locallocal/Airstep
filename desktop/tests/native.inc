@@ -22,13 +22,17 @@ __block double started = 0;
 [NSTimer scheduledTimerWithTimeInterval:0.005 repeats:YES block:^(NSTimer *test) {
     if (++ticks > 7500 || (stage>1 && stage<6 && !working && !(stage==2 && trials<2 && uptime()-started<.4))) { fprintf(stderr,"failed stage %d: %s\n",stage,panel.message.stringValue.UTF8String); exit(1); }
     if (stage==20 && preferences.window.visible) {
-        NSCAssert(NSEqualSizes(preferences.window.contentView.bounds.size, NSMakeSize(552,580)),@"full form");
+        NSCAssert(NSEqualSizes(preferences.body.bounds.size, NSMakeSize(888,666)),@"full form");
+        [preferences.routes.lastObject performClick:nil];
+        NSCAssert([preferences.service isEqual:@"codex"],@"external service");
+        [preferences.routes.firstObject performClick:nil];
+        NSCAssert(preferences.local && preferences.unlinked,@"local service");
         [preferences.provider selectItemAtIndex:2];
         [preferences select:nil];
         NSCAssert(preferences.audio.enabled && !preferences.only.hidden, @"live audio requires separate grant");
         NSCAssert([preferences.apiKey isKindOfClass:NSSecureTextField.class] &&
                   !preferences.apiKey.hidden && !preferences.apiKey.stringValue.length, @"masked entry");
-        sampleView(preferences.window.contentView,@"realtime.png");
+        sampleView(preferences.body,@"realtime.png");
         [preferences.provider selectItemAtIndex:1];
         [preferences select:nil];
         NSCAssert(!preferences.audio.enabled && !preferences.audio.state,@"no Codex raw audio");
@@ -38,7 +42,7 @@ __block double started = 0;
     }
     if (stage==21 && preferences.save.enabled) {
         NSCAssert([preferences.status.stringValue containsString:@"确认"],@"missing sharing gate");
-        sampleView(preferences.window.contentView,@"codex.png");
+        sampleView(preferences.body,@"codex.png");
         [preferences.provider selectItemAtIndex:0];
         [preferences select:nil];
         preferences.model.stringValue = @"fixture";
@@ -56,7 +60,31 @@ __block double started = 0;
     if (stage==23 && preferences.window.visible) {
         NSCAssert([preferences.model.stringValue isEqual:@"fixture"] &&
             [preferences.port.stringValue isEqual:@"19999"],@"saved values");
-        sampleView(preferences.window.contentView,@"local.png");
+        [preferences.window makeFirstResponder:nil];
+        NSCAssert(preferences.detach.enabled && preferences.images.state && preferences.consent.state,@"local gates");
+        preferences.port.stringValue=@"65536";
+        [preferences.probe performClick:nil];
+        NSCAssert([preferences.diagnosis containsString:@"65535"] && !preferences.check,@"invalid port");
+        [preferences.presets[0] performClick:nil];
+        NSCAssert(preferences.port.integerValue==11434,@"Ollama port");
+        preferences.model.stringValue=@"qwen2.5-vl:7b";
+        [preferences update:nil];
+        sampleView(preferences.body,@"local.png");
+        [preferences.theme performClick:nil];
+        sampleView(preferences.body,@"ceramic.png");
+        [preferences.theme performClick:nil];
+        for (int i=1;i<=3;i++) {
+            [preferences.tabs[i] performClick:nil];
+            NSCAssert(preferences.page==i && preferences.provider.hidden,@"secondary page");
+            sampleView(preferences.body,@[@"",@"safety.png",@"permissions.png",@"keys.png"][i]);
+        }
+        [preferences.tabs[0] performClick:nil];
+        [preferences.images performClick:nil];
+        NSCAssert(!preferences.images.state && !preferences.scope.enabled,@"scope lock");
+        [preferences.images performClick:nil];
+        NSCAssert(preferences.scope.enabled,@"scope unlock");
+        NSCAssert(panel.screen.appOnly && preferences.scope.indexOfSelectedItem==0,@"default private scope");
+        puts("PASS AppKit tabs, themes, local preset and privacy switches");
         [preferences.provider selectItemAtIndex:3];
         [preferences select:nil];
         preferences.model.stringValue=@"fixture-vision";
@@ -116,7 +144,7 @@ __block double started = 0;
         NSCAssert(preferences.audio.enabled && !preferences.audio.state && !preferences.images.state &&
                   !preferences.consent.state && !preferences.apiKey.stringValue.length,@"fresh consent");
         NSCAssert(preferences.model.enabled==[provider isEqual:@"qwen-live"],@"fixed model");
-        sampleView(preferences.window.contentView,[provider stringByAppendingString:@".png"]);
+        sampleView(preferences.body,[provider stringByAppendingString:@".png"]);
         if (stage==34) preferences.model.stringValue=@"ws-offline";
         if (stage>=38) {
             NSCAssert(preferences.apiKey.hidden && preferences.port.enabled,@"local only");
@@ -130,7 +158,35 @@ __block double started = 0;
     if (stage>=31 && stage<42 && stage%2==1 && !preferences.window.visible) {
         NSCAssert(liveMode(panel.mode) && !panel.voice.active && panel.external,@"paused and wake gated");
         printf("PASS native settings, simulated key storage, no recording: %s\n",panel.mode.UTF8String);
-        if (++stage<42) { panel.send(Full,NULL); return; }
+        stage++;
+        panel.send(Full,NULL); return;
+    }
+    if (stage==42 && preferences.window.visible) {
+        NSCAssert(preferences.detach.enabled,@"disconnect available");
+        [preferences.detach performClick:nil];
+        stage=43; return;
+    }
+    if (stage==43 && preferences.window.visible && preferences.unlinked && !preferences.busy) {
+        NSCAssert(!preferences.images.enabled && !preferences.consent.state && !preferences.images.state &&
+            !preferences.scope.enabled && !preferences.detach.enabled && !panel.voice.active,@"disconnect locks capture");
+        sampleView(preferences.body,@"disconnected.png");
+        NSString *port=NSProcessInfo.processInfo.environment[@"AIRSTEP_TEST_PROBE_PORT"];
+        if (port) {
+            preferences.port.stringValue=port;
+            [preferences update:nil];
+            [preferences.probe performClick:nil];
+            stage=44; return;
+        }
+        stage=45;
+    }
+    if (stage==44 && !preferences.check) {
+        NSCAssert([preferences.model.stringValue isEqual:@"fixture-local"] &&
+            [preferences.diagnosis containsString:@"视觉能力待验证"],@"loopback probe");
+        puts("PASS native connection check against synthetic loopback model list");
+        stage=45;
+    }
+    if (stage==45) {
+        puts("PASS disconnect clears provider and locks gates");
         [test invalidate];
         puts("PASS native settings: realtime, Codex sharing gate, local save and reopen");
         [panel quit:nil];
@@ -193,7 +249,26 @@ __block double started = 0;
         puts("PASS silence overlap, minimum transcript wait and missing meter fallback");
         panel.companion.listening = panel.companion.hearing = YES;
         sampleView(panel.companion,@"sound.png");
-        [panel stopTask:nil];
+        NSString *mode=panel.mode;
+        panel.mode=@"Computer Use";
+        panel.heard=@"打开浏览器，搜索太空新闻";
+        refreshBar(YES);
+        for (int i=0;i<48;i++) {
+            atomic_store(&meter->strength,(unsigned)(fabs(sin(i*.28)*cos(i*.16))*100));
+            tickInstruments();
+        }
+        sampleView(panel.bar.contentView,@"airbar.png");
+        NSCAssert(panel.bar.visible && !panel.bar.ignoresMouseEvents,@"Airbar keys");
+        [(NSButton *)panel.bar.contentView.subviews.firstObject performClick:nil];
+        NSCAssert(!panel.bar.visible,@"Airbar stop");
+        panel.mode=mode;
+        working=panel.voice.active=panel.guide=YES;
+        air_perform("open 7");
+        NSCAssert(!working && !simulatedOpenCount,@"guide cannot open");
+        air_input(1,1);
+        NSCAssert(!handoff.kind,@"guide cannot arm input");
+        panel.guide=NO;
+        puts("PASS synthetic meter, Airbar stop and guide-only dispatch");
         NSCAssert(!panel.voice.hearing, @"pause");
         NSCAssert(permittedTitle(@"搜索") && !permittedTitle(@"删除") && !permittedTitle(@"提交"), @"button gate");
         NSMutableArray *fields=[@[@"win",@"AXTextField",@YES,NSNull.null,NSNull.null,@"Address bar",@""] mutableCopy];
@@ -203,18 +278,27 @@ __block double started = 0;
         fields[3]=NSNull.null;
         fields[5]=NSNull.null;
         NSCAssert(!locationField(fields,@"win") && !locationField(nil,@"win"),@"no known address label");
+        working=panel.voice.active=YES;
+        simulatedFile=fixtureFile(10);
+        air_perform("trash ");
+        [(NSButton *)panel.guard.contentView.subviews.firstObject performClick:nil];
+        NSCAssert(!working && !panel.trash && !simulatedTrashCount && !panel.guard.visible,@"cancel review");
         for (int n=0;n<4;n++) {
             simulatedFile = fixtureFile(10);
             panel.voice.active = working = YES;
+            panel.shortGuard=n==1;
             air_perform("trash ");
             NSCAssert(panel.trash, @"must review deletion");
-            sampleView(panel.message,@"confirm.png");
+            NSCAssert(panel.guard.visible && !panel.guard.ignoresMouseEvents,@"Step Guard");
+            if (n==1) sampleView(panel.guard.contentView,@"confirm.png");
             [panel recognize:@"确认" stage:Final];
             NSCAssert(panel.trash && simulatedTrashCount==0, @"no voice confirmation");
             if (n==0) [panel recognize:@"停止" stage:Partial];
             if (n==1) simulatedFile = fixtureFile(11);
             if (n==2) panel.trashExpiry = 0;
-            [panel approve:nil]; [panel approve:nil];
+            if (panel.trash) [(NSButton *)panel.guard.contentView.subviews.lastObject performClick:nil];
+            [panel approve:nil];
+            NSCAssert(!panel.guard.visible,@"guard closes");
             NSCAssert(!panel.trash && simulatedTrashCount==(n==3), @"delete gate failed");
         }
         puts("PASS simulated audio, stop, lock, late transcript, trash review, expiry, changed file, single use");

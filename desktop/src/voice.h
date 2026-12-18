@@ -10,6 +10,7 @@
 @interface AirLevel : NSObject {
 @public
     atomic_uint_fast64_t lastSound, firstSound;
+    atomic_uint strength;
 }
 @end
 @implementation AirLevel
@@ -31,6 +32,7 @@ static void observeLevel(AirLevel *meter, AVAudioPCMBuffer *buf, uint64_t stamp)
         sum += value * value;
         count++;
     }
+    atomic_store_explicit(&meter->strength,count ? (unsigned)MIN(100.,sqrt(sum/count)*900.) : 0,memory_order_relaxed);
     if (count && sum > count * 0.00001f) {
         uint_fast64_t expected=0;
         atomic_compare_exchange_strong(&meter->firstSound,&expected,stamp);
@@ -54,9 +56,10 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
 @property (copy) void (^pcm)(NSData *);
 @property (copy) void (^update)(NSString *, AirStage);
 @property NSUInteger serial, failures;
-@property BOOL active, tapped;
+@property BOOL active, tapped, singleShot;
 - (void)stop;
 - (void)start;
+- (void)finishAudio;
 - (BOOL)hearing;
 - (double)quietSeconds;
 @end
@@ -117,6 +120,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
     if (self.partial.length) self.health = @"没有最终转写，请停顿后再说";
     else if (error) self.health = @"设备端语音识别中断，正在重试";
     [self clearTurn];
+    if (self.singleShot) return;
     self.failures = error ? self.failures + 1 : 0;
     if (self.failures >= 3) {
         [self fail:@"设备端识别连续失败，已暂停。请检查听写语言和麦克风。"];
@@ -157,7 +161,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
         self.update(text,Partial);
         if (token != self.serial) return;
         // Endpoint on quiet audio, independent of the words being spoken.
-        self.silence = [self after:endpointDelay([self quietSeconds]) run:^{ [self endIfQuiet]; }];
+        if (!self.singleShot) self.silence = [self after:endpointDelay([self quietSeconds]) run:^{ [self endIfQuiet]; }];
     }
 }
 
@@ -169,7 +173,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
         return;
     }
     if (!self.recognizer.supportsOnDeviceRecognition) {
-        [self fail:@"此语言的设备端识别不可用，请点菜单栏 A 切换语言。"];
+        [self fail:@"此语言的设备端识别不可用，请点菜单栏阶梯图标切换语言。"];
         return;
     }
     if (!self.recognizer.available) { [self nextTurn:YES]; return; }

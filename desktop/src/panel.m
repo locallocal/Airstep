@@ -4,6 +4,7 @@
 #import <Carbon/Carbon.h>
 #import "voice.h"
 #import "open.h"
+#import "instruments.h"
 #import "companion.h"
 @class AirScreen, AirTrash;
 
@@ -15,7 +16,10 @@ enum { Tick, Ask, AbortTask, Full, Stop, Collapse, Escape, Unlock, Quit, Media, 
 @property(nonatomic,copy) NSString *mode, *response;
 @property(nonatomic,strong) AirTrash *trash;
 @property(nonatomic,strong) AirCompanion *companion;
-@property(nonatomic) BOOL idle;
+@property(nonatomic) BOOL idle,compact,guide,discard,shortGuard;
+@property(nonatomic) NSInteger triggerMode;
+@property(nonatomic,strong) NSPanel *bar,*guard;
+@property(nonatomic,copy) NSString *heard;
 @property(nonatomic) double trashExpiry;
 @property(nonatomic,strong) AirScreen *screen;
 @property(nonatomic) BOOL locked, noScreen, external, screenAttempt;
@@ -35,6 +39,7 @@ enum { Tick, Ask, AbortTask, Full, Stop, Collapse, Escape, Unlock, Quit, Media, 
 - (void)recognize:(NSString *)text stage:(AirStage)stage;
 - (void)pause;
 - (void)approve:(id)sender;
+- (void)cancelGuard:(id)sender;
 - (void)preferences:(id)sender;
 - (void)caption:(NSString *)text;
 - (void)place;
@@ -55,6 +60,14 @@ static void performShortcut(UInt32 number, BOOL pressed) {
     if (number < 1 || number > 3) return;
     BOOL repeat = keysHeld[number];
     keysHeld[number] = pressed;
+    if (number==1 && panel.triggerMode==2) {
+        if (pressed && !repeat) [panel resume];
+        else if (!pressed && repeat && panel.voice.active) {
+            if (panel.voice.request) [panel.voice finishAudio];
+            else if (!panel.voice.task && panel.idle) [panel pause];
+        }
+        return;
+    }
     if (!pressed || repeat) return;
     if (number==3) { if (panel.trash) [panel approve:nil]; return; }
     if (number == 2) {
@@ -89,34 +102,24 @@ static void shortcuts(void) {
 }
 
 static NSImage *mark(void) {
-    NSImage *image = [NSImage imageWithSize:NSMakeSize(20, 18) flipped:NO
-        drawingHandler:^BOOL(NSRect rect) {
-            (void)rect;
-            NSBezierPath *p = NSBezierPath.bezierPath;
-            [p moveToPoint:NSMakePoint(1, 2)];
-            [p lineToPoint:NSMakePoint(9.7, 17)];
-            [p lineToPoint:NSMakePoint(13.3, 10.9)];
-            [p lineToPoint:NSMakePoint(8.1, 2)];
-            [p closePath];
-            [p moveToPoint:NSMakePoint(10.4, 2)];
-            [p lineToPoint:NSMakePoint(14.9, 9.4)];
-            [p lineToPoint:NSMakePoint(19.2, 2)];
-            [p closePath];
-            [NSColor.blackColor setFill];
-            [p fill];
-            return YES;
-        }];
-    image.template = YES;
+    BOOL external=panel.external;
+    NSImage *image=[NSImage imageWithSize:NSMakeSize(18,18) flipped:YES drawingHandler:^BOOL(NSRect rect) {
+        NSColor *c=external?NSColor.systemOrangeColor:NSColor.blackColor;
+        steps(rect,c,c);
+        return YES;
+    }];
+    image.template = !external;
     return image;
 }
 
 static NSString *approvalKeys(void) {
     return [NSString stringWithFormat:@"%@确认    %@取消", approveKey ? @"⌃⌥回车 " : @"菜单栏 ",
-            stopKey ? @"⌃⌥. " : @"右键菜单栏 A "];
+            stopKey ? @"⌃⌥. " : @"右键菜单栏 "];
 }
 
 #import "computer.h"
 #import "settings.h"
+#import "airbar.h"
 #ifdef AIR_E2E_TEST
 #import "../tests/latency.inc"
 #endif
@@ -164,6 +167,8 @@ static NSString *approvalKeys(void) {
 
 - (void)indicator {
     BOOL on = self.voice.active && self.voice.engine.isRunning;
+    refreshBar(self.voice.active && (on || working || streaming));
+    if (self.item.button.image.template==self.external) self.item.button.image=mark();
     self.companion.listening = on;
     self.companion.waiting = self.trash != nil;
     self.companion.needsDisplay = YES;
@@ -176,6 +181,12 @@ static NSString *approvalKeys(void) {
     if (!text.length) return;
     [self.fade invalidate];
     self.message.stringValue = text;
+    if (self.trash) {
+        [self.bubble orderOut:nil];
+        [self indicator];
+        showGuard();
+        return;
+    }
     NSSize measured = [self.message.cell cellSizeForBounds:NSMakeRect(0,0,284,500)];
     CGFloat width = MAX(52,MIN(316,ceil(measured.width)+32));
     CGFloat height = MAX(34,MIN(148,ceil(measured.height)+17));
@@ -183,7 +194,6 @@ static NSString *approvalKeys(void) {
     self.message.frame = NSMakeRect(14,8,width-28,height-16);
     [self indicator];
     [self.bubble orderFrontRegardless];
-    if (self.trash) return;
     self.fade = [NSTimer scheduledTimerWithTimeInterval:text.length>24 ? 5 : 2.3 repeats:NO block:^(NSTimer *timer) {
         (void)timer;
         [panel.bubble orderOut:nil];
@@ -196,6 +206,7 @@ static NSString *approvalKeys(void) {
     invalidateTurn();
     [self.fade invalidate];
     [self.bubble orderOut:nil];
+    self.message.stringValue=@"";
     self.screenAttempt = NO;
     [self.screen stop];
     [self.voice stop];
@@ -208,6 +219,10 @@ static NSString *approvalKeys(void) {
 - (void)resume {
 #if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
     if (preferences.window.visible || self.locked || !self.idle || self.voice.active) return;
+    if (self.triggerMode==2 && !keysHeld[1]) {
+        [self caption:@"按住 ⌃⌥ 空格说话"]; return;
+    }
+    self.voice.singleShot=self.triggerMode==2;
     self.voice.pcm = nil;
     self.voice.pcmRate = needs16k(self.mode) ? 16000 : 24000;
     if (liveMode(self.mode)) self.voice.pcm = ^(NSData *data) { acceptPCM(data); };
@@ -234,6 +249,15 @@ static NSString *approvalKeys(void) {
                 abortTurn(@"未找到唯一可见的同名按钮，已取消。");
                 return;
             }
+            if (panel.guide) {
+                abortTurn([@"引导 · 点击“" stringByAppendingFormat:@"%@”",title]);
+                pointTo(match);
+                NSUInteger serial=lookupID;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+                    if (serial==lookupID) forgetTarget();
+                });
+                return;
+            }
             pointTo(match);
             [panel place];
             selection = match;
@@ -246,7 +270,7 @@ static NSString *approvalKeys(void) {
 - (void)recognize:(NSString *)text stage:(AirStage)stage {
     if (stage == Listening || stage == Preparing || stage == Fault) {
         if (working && speculative && !speechFinal) abortTurn(@"未收到完整语音，已停止。");
-        if (!working) { endMedia(); spoken=nil; }
+        if (!working) { endMedia(); spoken=nil; self.heard=nil; }
         revision++;
         self.handled = NO;
         [self indicator];
@@ -272,8 +296,10 @@ static NSString *approvalKeys(void) {
     }
     if (self.handled || NSApp.modalWindow || !self.voice.active || !text.length) return;
     BOOL final = stage == Final;
-    BOOL awake = !self.external || [text hasPrefix:@"助手"] ||
+    BOOL awake = (!self.external && self.triggerMode!=0) || [text hasPrefix:@"助手"] ||
         [text.lowercaseString hasPrefix:@"airstep "] || [text.lowercaseString hasPrefix:@"airstep,"];
+    if (!working || (speculative && !speechFinal))
+        self.heard=awake && !IsSecureEventInputEnabled()?text:nil;
     NSUInteger change = ++revision;
     if (working && speculative && !speechFinal) {
         if (!awake || (earlySent && !dispatchPending && ![text hasPrefix:submitted])) {
@@ -328,13 +354,13 @@ static NSString *approvalKeys(void) {
     if (working || !self.idle) { self.handled = YES; return; }
     if (final) self.handled = YES;
     if (![self.mode hasPrefix:@"Computer Use"]) {
-        if (final) [self caption:@"需要视觉模型 · 请在菜单栏 A 的“模型与服务”中设置。"];
+        if (final) [self caption:@"需要视觉模型 · 请在菜单栏的“模型与服务”中设置。"];
         return;
     }
     if (!awake) {
         spoken=nil;
         endMedia();
-        if (final) [self caption:@"所选服务会收到全屏画面和转写，请用“助手”开头。"];
+        if (final) [self caption:@"请以“助手”开头，唤醒后才会发送转写和画面。"];
         return;
     }
     if (!self.screen.active || !self.screen.frame) {
@@ -367,7 +393,7 @@ static NSString *approvalKeys(void) {
     };
     if (final) begin();
     // Autonomous duplex calls cannot be revised by injecting a new text turn.
-    else if ([self.mode containsString:@"Duplex"] || [self.mode containsString:@"Doubao"]) return;
+    else if (self.guide || self.triggerMode==2 || [self.mode containsString:@"Duplex"] || [self.mode containsString:@"Doubao"]) return;
     else if (text.length >= (self.external ? 6 : 4))
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,140*NSEC_PER_MSEC),dispatch_get_main_queue(),begin);
 }
@@ -377,7 +403,7 @@ static NSString *approvalKeys(void) {
     if (NSApp.currentEvent.type==NSEventTypeRightMouseUp) { [self stopTask:nil]; return; }
     NSMenu *menu = [NSMenu new];
     NSString *audio = self.voice.active ? @"正在听" : @"麦克风已关闭";
-    NSString *visual = self.screen.active ? @"全屏开启" : @"全屏关闭";
+    NSString *visual = self.screen.active ? (self.screen.appOnly ? @"仅聚焦应用" : @"显示器全屏") : @"画面关闭";
     [menu addItemWithTitle:[NSString stringWithFormat:@"%@ · %@",audio,visual] action:NULL keyEquivalent:@""];
     [menu addItemWithTitle:self.voice.diagnostic action:NULL keyEquivalent:@""];
     [menu addItemWithTitle:self.mode ?: @"正在连接" action:NULL keyEquivalent:@""];
@@ -390,7 +416,7 @@ static NSString *approvalKeys(void) {
         entry.target = self;
         entry.tag = i;
         if (i==1 || i==2) entry.state = [self.voice.language isEqualToString:i==1 ? @"zh-CN" : @"en-US"];
-        if ((i<4 && !self.idle) || (i==5 && !self.locked && (self.voice.active || self.noMic))) entry.action=NULL;
+        if ((preferences.window.visible && (i<=3 || i==5)) || (i<4 && !self.idle) || (i==5 && !self.locked && (self.voice.active || self.noMic))) entry.action=NULL;
     }
     if (self.trash) {
         NSMenuItem *review = [menu insertItemWithTitle:@"确认移到废纸篓" action:@selector(approve:) keyEquivalent:@"" atIndex:2];
@@ -489,15 +515,14 @@ static NSString *approvalKeys(void) {
     [self place];
     [self.badge orderFrontRegardless];
     self.bubble = floating(NSMakeSize(160,34));
-    NSVisualEffectView *surface = [[NSVisualEffectView alloc] initWithFrame:self.bubble.contentView.bounds];
-    surface.material = NSVisualEffectMaterialPopover;
-    surface.state = NSVisualEffectStateActive;
-    surface.wantsLayer = YES;
-    surface.layer.cornerRadius = 16;
-    surface.layer.masksToBounds = YES;
+    InstrumentSurface *surface=[[InstrumentSurface alloc] initWithFrame:self.bubble.contentView.bounds];
+    surface.paint=^(NSRect r) {
+        metal(r,10);
+        box(NSMakeRect(5,NSMidY(r)-7,3,14),1,signalRed(),nil);
+    };
     self.message = [NSTextField wrappingLabelWithString:@""];
     self.message.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    self.message.textColor = NSColor.labelColor;
+    self.message.textColor = ink();
     self.message.maximumNumberOfLines = 7;
     self.message.lineBreakMode = NSLineBreakByWordWrapping;
     [surface addSubview:self.message];
@@ -508,7 +533,20 @@ static NSString *approvalKeys(void) {
     self.voice.language = [[prefs stringForKey:@"spokenLanguage"] isEqualToString:@"en-US"] ? @"en-US" : @"zh-CN";
     self.noMic = [NSProcessInfo.processInfo.arguments containsObject:@"--no-mic"];
     self.noScreen = self.noMic || [NSProcessInfo.processInfo.arguments containsObject:@"--no-screen"];
+    ceramic=[prefs boolForKey:@"ceramicConsole"];
+    self.message.textColor=ink();
+    buildInstruments();
+    self.discard=YES;
+    self.triggerMode=1;
     self.screen = [AirScreen new];
+    self.screen.appOnly=YES;
+#if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+            (void)n;
+            if (panel.screen.active && panel.screen.appOnly) [panel.screen sample];
+        }];
+#endif
     self.screen.report = ^(NSString *status) {
         if (!panel.trash) [panel caption:status];
     };
@@ -517,6 +555,14 @@ static NSString *approvalKeys(void) {
 #if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
     if (!self.noMic) [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskKeyDown|NSEventMaskLeftMouseDown|
         NSEventMaskRightMouseDown|NSEventMaskScrollWheel|NSEventMaskMouseMoved handler:^(NSEvent *event) {
+        if (event.type==NSEventTypeKeyDown && event.keyCode==kVK_Escape &&
+            event.CGEvent && CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUnixProcessID)!=getpid()) {
+            if (!event.isARepeat && !preferences.window.visible) {
+                performShortcut(2,YES);
+                performShortcut(2,NO);
+            }
+            return;
+        }
         if (event.type==NSEventTypeMouseMoved && !panel.motion && !panel.trash) [panel place];
         if ((!working && !streaming) || panel.trash || !event.CGEvent ||
             CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUnixProcessID)==getpid()) return;
@@ -527,7 +573,10 @@ static NSString *approvalKeys(void) {
         (void)t;
         panel.send(Tick, NULL);
         if (heldGoal && uptime()>=resumeUntil) forgetResume();
+        if (panel.voice.singleShot && panel.voice.active && !panel.voice.request && !panel.voice.task &&
+            !keysHeld[1] && !working && !panel.trash) [panel pause];
         videoTick();
+        tickInstruments();
         BOOL signal = panel.voice.hearing;
         if (signal != panel.companion.hearing) {
             panel.companion.hearing = signal;
@@ -559,6 +608,9 @@ static NSString *approvalKeys(void) {
     (void)app; (void)visible;
     if (!self.trash) [self caption:self.voice.active ? @"正在听" : @"已暂停"];
     return YES;
+}
+- (void)cancelGuard:(id)sender {
+    if (self.trash) abortTurn(@"已取消，文件未移动。");
 }
 - (void)approve:(id)sender {
     (void)sender;
@@ -604,6 +656,7 @@ void air_render(const char *mode, const char *text, bool idle, bool locked) {
     BOOL changed = [panel.response hasPrefix:@"服务设置"];
     BOOL stop = locked || [panel.response isEqual:@"已停止。"] || [panel.response hasPrefix:@"已停止 · 任务超时"] || [panel.response hasPrefix:@"本机服务已断开"];
     if (stop || (changed && panel.configured)) [panel pause];
+    if (stop && preferences.busy) [preferences fail:@"配置被中断，请重新打开设置核对。"];
     if (idle && working) {
         NSString *next=uptime()<followupUntil && [panel.response hasPrefix:@"模型判断 · "] ? followup : nil;
         timing("final_to_result",finalSpeechAt);
@@ -619,8 +672,8 @@ void air_render(const char *mode, const char *text, bool idle, bool locked) {
             });
         }
     }
-    if (panel.configured && !panel.trash) [panel caption:panel.response];
-    if (locked) [panel caption:@"已锁定 · 菜单栏 A 可解锁"];
+    if (panel.configured && !panel.trash && !preferences.window.visible) [panel caption:panel.response];
+    if (locked) [panel caption:@"已锁定 · 菜单栏可解锁"];
 #if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
     if (idle && !panel.configured) {
         panel.configured = YES;

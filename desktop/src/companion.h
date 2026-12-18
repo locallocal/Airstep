@@ -1,4 +1,4 @@
-// A single click-through silhouette. The two cuts follow the app icon's fold.
+// Click-through cursor badge with a signal beacon.
 @interface AirCompanion : NSView
 @property(nonatomic) BOOL listening, waiting, hearing;
 @property(nonatomic, strong) NSTimer *pulse;
@@ -25,42 +25,13 @@
     [NSRunLoop.mainRunLoop addTimer:self.pulse forMode:NSRunLoopCommonModes];
 }
 
+- (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
-    (void)dirty;
-    [NSGraphicsContext saveGraphicsState];
-    NSAffineTransform *lift = [NSAffineTransform transform];
-    [lift translateXBy:0 yBy:self.beat * 1.6];
-    [lift concat];
-    NSBezierPath *wing = NSBezierPath.bezierPath;
-    [wing moveToPoint:NSMakePoint(5,30)];
-    [wing curveToPoint:NSMakePoint(10,35) controlPoint1:NSMakePoint(4,34) controlPoint2:NSMakePoint(6,36)];
-    [wing lineToPoint:NSMakePoint(31,28)];
-    [wing curveToPoint:NSMakePoint(34,12) controlPoint1:NSMakePoint(38,26) controlPoint2:NSMakePoint(39,18)];
-    [wing curveToPoint:NSMakePoint(16,10) controlPoint1:NSMakePoint(29,6) controlPoint2:NSMakePoint(21,6)];
-    [wing lineToPoint:NSMakePoint(12,6)];
-    [wing curveToPoint:NSMakePoint(9,8) controlPoint1:NSMakePoint(10,4) controlPoint2:NSMakePoint(9,5)];
-    [wing closePath];
-    [NSGraphicsContext saveGraphicsState];
-    NSShadow *shadow = [NSShadow new];
-    shadow.shadowBlurRadius = 3;
-    shadow.shadowOffset = NSMakeSize(0,-1);
-    shadow.shadowColor = [NSColor.blackColor colorWithAlphaComponent:.25];
-    [shadow set];
-    [[NSColor colorWithSRGBRed:.09 green:.105 blue:.12 alpha:1] setFill];
-    [wing fill];
-    [NSGraphicsContext restoreGraphicsState];
-    [[NSColor.whiteColor colorWithAlphaComponent:.93] setStroke];
-    wing.lineWidth = 1.5;
-    [wing stroke];
-    NSColor *ink = self.waiting ? NSColor.systemOrangeColor :
-        self.hearing ? NSColor.systemMintColor : NSColor.whiteColor;
-    [ink setFill];
-    for (int i=0; i<2; i++) {
-        CGFloat height = 7.5 + (i ? 2.2 : -2.2)*self.beat;
-        NSRect eye = self.listening || self.waiting ? NSMakeRect(15+i*8,20.75-height/2,3.6,height) : NSMakeRect(14+i*8,19,5,2);
-        [[NSBezierPath bezierPathWithRoundedRect:eye xRadius:1.8 yRadius:1.8] fill];
-    }
-    [NSGraphicsContext restoreGraphicsState];
+    CGFloat y=4+self.beat*1.4;
+    NSColor *beacon=self.waiting?amber():self.listening?signalRed():muted();
+    box(NSMakeRect(4,y,34,34),10,tint(0x15181E),[NSColor.whiteColor colorWithAlphaComponent:.6]);
+    steps(NSMakeRect(9,y+5,24,24),tint(0xF2F4F8),beacon);
+    if (self.hearing) light(29.25,y+8.75,3.1+self.beat*.7,beacon,YES);
 }
 @end
 

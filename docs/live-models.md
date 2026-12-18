@@ -2,14 +2,14 @@
 
 [English guide](guide.md) · [中文指南](guide.zh-CN.md)
 
-Experimental macOS integration. In **A → 模型与服务**, choose a service below. Enter the provider key or reuse a saved one. Qwen also needs a Beijing workspace ID. For MiniCPM-o enter a trusted local gateway port instead. Confirm transcript, screen and microphone sharing separately. Save, resume listening and start a request with “Airstep” or “助手”. Right-click A to stop. Output stays silent. Only synthetic peers have been tested. Windows and Linux lack this live capture and transport path.
+Experimental macOS integration. In **模型与服务** in the menu bar, choose a service below. Enter the provider key or reuse a saved one. Qwen also needs a Beijing workspace ID. For MiniCPM-o enter a trusted local gateway port instead. Confirm transcript, screen and microphone sharing separately. Apply and listen, then start a request with “Airstep” or “助手”. Right-click the menu bar icon to stop. Output stays silent. Only synthetic peers have been tested. Windows and Linux lack this live capture and transport path.
 
 ## 设置和使用
 
-1. 从菜单栏 A 打开“模型与服务”。进入设置会暂停监听。保存只检查配置和本地密钥存取，不会验证远端服务。
+1. 从菜单栏阶梯图标打开“模型与服务”。进入设置会暂停监听。保存只检查配置和本地密钥存取，不会验证远端服务。
 2. 选择下表中的选项。云端 API Key 填入安全输入框，留空复用钥匙串中的密钥。选择 MiniCPM-o 时只需端口，Airstep 不启动模型。请确认本机网关、转发和录制设置可信。
-3. 分别允许转写、全屏画面和原声。可选“只发送决策图”来关闭后台变化帧。原声仍含唤醒前最多 0.6 秒的音频，决策图包含鼠标所在显示器的完整画面。云端服务可能按用量或时间计费。避免在敏感画面上使用。
-4. 保存后从菜单栏 A 恢复监听。以“助手”或“Airstep”开头说出任务，例如“助手，打开浏览器”。说“停止”、右击 A 或按 Control + Option + 句点中断。每次重启都要重新选择服务并确认共享。
+3. 分别允许转写、所选范围画面和原声。可选“只发送决策图”来关闭后台变化帧。原声仍含唤醒前最多 0.6 秒的音频，决策图默认只包含鼠标所在显示器上的前台应用，也可切换到整屏。云端服务可能按用量或时间计费。避免在敏感画面上使用。
+4. 点击“应用并启动监听”。以“助手”或“Airstep”开头说出任务，例如“助手，打开浏览器”。说“停止”、右击菜单栏图标或按 Control + Option + 句点中断。每次重启都要重新选择服务并确认共享。
 
 | 原生选项与协议 | 所需配置 | 实现和限制 |
 | --- | --- | --- |

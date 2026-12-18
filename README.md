@@ -9,7 +9,7 @@
 
 > “Airstep, open the browser and search for space news.”
 
-Airstep uses a vision model to choose one action at a time and check the result on screen. On Mac, a small icon follows your pointer. You can correct a request mid-sentence or take over with your mouse or keyboard.
+Airstep uses a vision model to choose one action at a time and check the result on screen. On Mac, a small icon follows your pointer and the floating Airbar shows the current request. You can correct a request mid-sentence or take over with your mouse or keyboard.
 
 **v0.7.0 · Experimental.** Only Apple silicon Macs have had partial desktop testing. Windows and Linux adapters are unverified on their target systems. Voice control and live model connections still need end-to-end testing.
 
@@ -24,15 +24,15 @@ open build/desktop/Airstep.app --args --settings
 ```
 
 1. Choose a local vision service, a signed-in Codex CLI, or a cloud provider. Cloud API keys can be saved in Keychain. Leave the field blank to reuse a saved key.
-2. Select **English (US)** for dictation, review the sharing options and click **保存** (Save).
-3. In the menu bar, choose **A → 恢复监听** (Resume listening). Review the system permission prompts, then try the example above. After restarting, select your provider and confirm sharing again.
+2. Select **English (US)** for dictation, review the sharing options and click **应用并启动监听** (Apply and listen).
+3. Review the system permission prompts, then try the example above. After restarting, select your provider and confirm sharing again.
 
-**Stop** by saying “stop”, right-clicking **A**, or pressing **Control + Option + .** To quit, choose **A → 退出 Airstep**.
+**Stop** by saying “stop”, clicking the red Airbar key, right-clicking the menu bar icon, or pressing **Control + Option + .** To quit, choose **退出 Airstep** from the menu bar icon.
 
 ## Before you speak
 
-- **Screen sharing** sends the transcript and full display under your pointer to the selected model. External services require “Airstep” or “助手” at the start of a command and may charge for usage. Keep sensitive content off screen.
+- **Screen sharing** on Mac sends the transcript and the foreground app on the pointer’s display to the selected model by default. You can opt into sharing that entire display. External services require “Airstep” or “助手” at the start of a command and may charge for usage. Keep sensitive content off screen.
 - **[Live models](docs/live-models.md)** on Mac include Gemini Live and Duplex, Qwen Omni, Doubao Seed, local MiniCPM-o and OpenAI Realtime. With separate consent they receive microphone audio, including up to 0.6 seconds before wake detection. Airstep stays silent. Codex receives transcripts and images only.
-- **Ordinary actions run without confirmation.** Moving one eligible Finder file to Trash requires manual confirmation within 15 seconds. Stopping cannot undo an action already sent.
+- **Ordinary actions run without confirmation.** Moving one eligible Finder file to Trash requires manual confirmation within 15 seconds by default. Stopping cannot undo an action already sent.
 
 For typed commands and a preview without desktop control, run `python3 -m airstep --open`. See the [user guide](docs/guide.md) for the separate web app, platform setup and tests.

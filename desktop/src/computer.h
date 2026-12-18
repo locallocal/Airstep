@@ -50,6 +50,15 @@ static void invalidateTurn(void) {
     speculative = speechFinal = earlySent = waitForFinal = feedbackReady = NO;
     working = NO;
     panel.trash = nil;
+    if (panel.guard.visible) panel.message.stringValue=@"";
+    [panel.guard orderOut:nil];
+    panel.guard.contentView.toolTip=nil;
+    [panel.guard.contentView setAccessibilityLabel:nil];
+    panel.heard=nil;
+    if (panel.discard) {
+        panel.screen.frame=panel.screen.last=panel.screen.before=nil;
+        panel.screen.newest=mach_absolute_time();
+    }
     baseline = candidate = nil;
     observedWindow = observedField = nil;
     clearTyped();
@@ -69,7 +78,7 @@ static BOOL sameTarget(void) {
     return working;
 #else
     AirScreen *s = panel.screen;
-    if (!working || !s.active || !s.frame || !s.last || !baseline || s.display!=turnDisplay ||
+    if (![s scopeCurrent] || !working || !s.active || !s.frame || !s.last || !baseline || s.display!=turnDisplay ||
         !NSPointInRect(NSEvent.mouseLocation,s.bounds) || IsSecureEventInputEnabled() ||
         uptime()-s.time>1.5 || different(baseline,s.last) ||
         NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=observedPID) return NO;
@@ -83,7 +92,7 @@ static BOOL sameTarget(void) {
 static void observeFrame(NSString *goal) {
     if (!working) return;
     AirScreen *screen = panel.screen;
-    if (!screen.frame || !screen.last || screen.display!=turnDisplay || uptime()-screen.time>1.5 ||
+    if (![screen scopeCurrent] || !screen.frame || !screen.last || screen.display!=turnDisplay || uptime()-screen.time>1.5 ||
         IsSecureEventInputEnabled()) { abortTurn(@"未获取到新画面，已取消。"); return; }
     capturedAt = uptime();
     observedStamp = screen.newest;
@@ -278,13 +287,23 @@ void air_perform(const char *step) {
         dispatchPending=![action isEqual:@"open"];
         timing("partial_to_dispatch",finalAt);
     }
+    if (panel.guide && ![action isEqual:@"click"] && ![action isEqual:@"find"]) {
+        NSArray *places=@[@"个人目录",@"桌面",@"文稿",@"下载",@"图片",@"音乐",@"影片",@"默认浏览器",@"应用程序"];
+        NSString *hint=@{@"open":@"打开目标位置",@"url":@"打开所说的网址",@"location":@"聚焦浏览器地址栏",
+            @"type":@"在当前输入框键入指定内容",@"enter":@"核对地址栏后按回车",@"trash":@"核对访达中的选中文件",
+            @"scroll":value.intValue<0?@"向下滚动":@"向上滚动",@"key":[@"按键 " stringByAppendingString:value]}[action];
+        if ([action isEqual:@"open"] && value.integerValue>=0 && value.integerValue<(NSInteger)places.count)
+            hint=[@"打开" stringByAppendingString:places[value.integerValue]];
+        abortTurn([@"引导 · " stringByAppendingString:hint ?: @"请核对下一步"]);
+        return;
+    }
     if (![action isEqual:@"enter"]) clearTyped();
     actionAt = uptime();
     afterStamp = mach_absolute_time();
     if ([action isEqual:@"trash"]) {
         panel.trash = currentTrashTarget();
         if (!panel.trash) { abortTurn(@"请在访达选中个人目录中一个可核对的普通文件。"); return; }
-        panel.trashExpiry = uptime()+15;
+        panel.trashExpiry = uptime()+(panel.shortGuard?3:15);
         [panel caption:[NSString stringWithFormat:@"移到废纸篓？\n%@\n%@",panel.trash.url.path.stringByAbbreviatingWithTildeInPath,approvalKeys()]];
         return;
     }
@@ -295,9 +314,13 @@ void air_perform(const char *step) {
         air_open(9,value.UTF8String,(void *)turnID,launched); return;
     }
     if ([action isEqual:@"find"]) {
+        BOOL discard=panel.discard;
+        panel.discard=NO;
         invalidateTurn();
+        panel.discard=discard;
         panel.send(AbortTask,NULL);
         [panel.screen find:value];
+        if (discard) panel.screen.frame=nil;
         return;
     }
     if ([action isEqual:@"click"] && permittedTitle(value)) {

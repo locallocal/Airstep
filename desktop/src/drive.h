@@ -124,7 +124,7 @@ static int simulatedDirect, simulatedKind;
 static NSString *simulatedText;
 #endif
 void air_input(int kind, int arg) {
-    if (!kind) { disarm(); return; }
+    if (!kind || panel.guide) { disarm(); return; }
     if (handoff.kind) return;
     handoff.kind = kind;
     handoff.value = arg;

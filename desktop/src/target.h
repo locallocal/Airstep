@@ -97,11 +97,21 @@ static void pointTo(AirMatch *match) {
         airOutline.ignoresMouseEvents = YES;
         airOutline.level = NSFloatingWindowLevel;
         airOutline.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
-        airOutline.contentView.wantsLayer = YES;
-        airOutline.contentView.layer.cornerRadius = 9;
-        airOutline.contentView.layer.borderWidth = 3;
-        airOutline.contentView.layer.borderColor = NSColor.systemTealColor.CGColor;
+        InstrumentSurface *overlay=InstrumentSurface.new;
+        overlay.paint=^(NSRect r) {
+            NSColor *c=panel.guide?cyanInk():lime();
+            box(NSInsetRect(r,1,1),3,[c colorWithAlphaComponent:.065],[c colorWithAlphaComponent:.65]);
+            CGFloat arm=MIN(11,MIN(r.size.width,r.size.height)/3);
+            for (int i=-1;i<=1;i+=2) for (int j=-1;j<=1;j+=2) {
+                CGFloat x=i<0?1.5:r.size.width-1.5,y=j<0?1.5:r.size.height-1.5;
+                lineAt(x,y,x-i*arm,y,c,2.6); lineAt(x,y,x,y-j*arm,c,2.6);
+            }
+            lineAt(NSMidX(r),0,NSMidX(r),5,c,2);
+            lineAt(NSMidX(r),NSMaxY(r)-5,NSMidX(r),NSMaxY(r),c,2);
+        };
+        airOutline.contentView=overlay;
     }
+    airOutline.contentView.needsDisplay=YES;
     [airOutline setFrame:NSInsetRect(rect,-4,-4) display:YES];
     [airOutline orderFrontRegardless];
 }

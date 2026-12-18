@@ -17,6 +17,7 @@ static BOOL safeMedia(void) {
         panel.screen.display!=mediaDisplay || uptime()-panel.screen.time>1.5 ||
         IsSecureEventInputEnabled()) return NO;
 #if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
+    if (![panel.screen scopeCurrent]) return NO;
     if (AXIsProcessTrusted()) {
         pid_t pid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
         if ([axValue(focusedField(pid),kAXSubroleAttribute) isEqual:@"AXSecureTextField"]) return NO;
@@ -76,6 +77,11 @@ static void beginMedia(BOOL final) {
 @end
 static void videoTick(void) {
     if (!streaming) return;
+#if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
+    // After navigation, withhold all pictures until the new filter delivers.
+    if (!streamingAudio && panel.screen.active && panel.screen.appOnly &&
+        (!panel.screen.frame || ![panel.screen scopeCurrent]) && !IsSecureEventInputEnabled()) return;
+#endif
     if (!safeMedia()) { [panel stopTask:nil]; return; }
     if (decisionPicturesOnly) return;
     NSData *signature = panel.screen.last;
