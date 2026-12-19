@@ -80,13 +80,19 @@ class CodexSession:
         except queue.Full:
             pass
 
-    def _next(self):
+    def _next(self, *, cancel_by=None):
         try:
-            remaining = self.deadline-time.monotonic()
+            limit = self.deadline if cancel_by is None else min(self.deadline,cancel_by)
+            remaining = limit-time.monotonic()
             if remaining<=0:
                 raise queue.Empty
             msg = self.messages.get(timeout=remaining)
         except queue.Empty:
+            if cancel_by is not None:
+                # No turn ID to interrupt safely. Retire this process so its
+                # late reply can never be consumed by the corrected goal.
+                self.close()
+                raise InterruptedError from None
             raise ValueError("Codex 会话响应超时，已取消。") from None
         if msg is None or self.closed.is_set():
             raise ValueError("Codex 会话已断开，请核对 CLI 版本与登录。")
@@ -106,13 +112,21 @@ class CodexSession:
         start = time.monotonic()
         self.sequence += 1
         status="error"
+        cancel_by=None
         try:
             self._write(dict(method=method,params=params,id=self.sequence))
             while True:
-                message=self._next()
+                message=self._next(cancel_by=cancel_by)
+                if method=="turn/start" and self.interrupted.is_set() and cancel_by is None:
+                    # Give a crossing acknowledgement a short window so we can
+                    # use turn/interrupt and keep the existing process warm.
+                    cancel_by=time.monotonic()+.25
                 if message.get("id")==self.sequence:
                     status="ok"
                     return message["result"]
+        except InterruptedError:
+            status="cancelled"
+            raise
         finally:
             elapsed("codex_"+method.replace("/","_"),start,status)
 

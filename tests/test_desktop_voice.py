@@ -22,6 +22,9 @@ class NativeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     transcribe(invalid, 8123, "local")
             self.assertEqual(post.call_count, 1)
+            # A short utterance may now be sent before the six-second cap.
+            self.assertEqual(transcribe(bytes(80*640),8123,"local"),"下一页")
+            self.assertLess(len(post.call_args.args[2]),len(body))
             post.return_value = {"text": "click\nconfirm"}
             with self.assertRaises(ValueError):
                 transcribe(bytes(12), 8123, "local")

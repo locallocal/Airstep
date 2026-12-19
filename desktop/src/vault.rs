@@ -1,4 +1,4 @@
-// Only the native settings UI starts a request. The service validates public
+// Only Apply and manual Resume start a request. The service validates public
 // settings before we touch the OS vault. Never send a key back to the UI.
 use std::sync::mpsc;
 
@@ -16,7 +16,10 @@ pub fn valid(key: &str) -> bool {
 pub fn account(provider: &str, scope: &str) -> Result<String> {
     match (provider, scope) {
         ("openai" | "realtime", "") => Ok("openai".into()),
-        ("anthropic" | "gemini" | "qwen" | "openrouter", "") => Ok(provider.into()),
+        ("gemini" | "gemini-live" | "gemini-duplex", "") => Ok("gemini".into()),
+        ("anthropic" | "qwen" | "openrouter" | "doubao-live", "") => Ok(provider.into()),
+        ("qwen-live", hash) if hash.len()==64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            Ok(format!("qwen-live-{hash}")),
         ("custom", hash) if hash.len()==64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
             Ok(format!("custom-{hash}")),
         _ => Err("服务或密钥作用域无效。"),
@@ -60,10 +63,11 @@ impl Request {
 #[cfg(any(test,feature="native-test"))]
 fn platform(name:&str, key:&str)->Result<Option<String>> {
     use std::sync::Mutex;
-    static FIXTURE: Mutex<Option<(String,String)>> = Mutex::new(None);
-    let mut slot = FIXTURE.lock().map_err(|_| DENIED)?;
-    if !key.is_empty() { *slot=Some((name.into(),key.into())); }
-    Ok(slot.as_ref().filter(|(n,_)| n==name).map(|(_,s)|s.clone()))
+    use std::collections::BTreeMap;
+    static FIXTURE: Mutex<BTreeMap<String,String>> = Mutex::new(BTreeMap::new());
+    let mut entries = FIXTURE.lock().map_err(|_| DENIED)?;
+    if !key.is_empty() { entries.insert(name.into(),key.into()); }
+    Ok(entries.get(name).cloned())
 }
 
 #[cfg(not(any(test,feature="native-test")))]
@@ -75,9 +79,14 @@ mod tests {
     #[test]
     fn isolated_accounts() {
         assert_eq!(account("openai",""),account("realtime",""));
+        assert_eq!(account("gemini-live",""),account("gemini",""));
+        assert_eq!(account("gemini-duplex",""),account("gemini",""));
+        assert_ne!(account("qwen-live",&"a".repeat(64)),account("qwen-live",&"b".repeat(64)));
+        assert_ne!(account("qwen-live",&"a".repeat(64)),account("qwen",""));
+        assert_ne!(account("doubao-live",""),account("gemini",""));
         assert_ne!(account("openai",""),account("gemini",""));
         assert_ne!(account("custom",&"0".repeat(64)),account("custom",&"a".repeat(64)));
-        for key in ["custom","codex","local","unknown"] { assert!(account(key,"").is_err()); }
+        for key in ["custom","codex","local","minicpm-live","minicpm-video","qwen-live","unknown"] { assert!(account(key,"").is_err()); }
         assert!(account("openai","wrong").is_err());
     }
     #[test]
@@ -86,7 +95,7 @@ mod tests {
         for key in ["fixture-1","fixture-2"] {
             request(key).resolve("openai",platform).unwrap();
             assert!(request("").resolve("openai",platform).unwrap().ends_with(key));
-            assert!(request("").resolve("gemini",platform).unwrap().ends_with('\t'));
+            assert!(request("").resolve("unused",platform).unwrap().ends_with('\t'));
         }
         assert!(request("").resolve("x",|_,_|Err(DENIED)).is_err());
         assert!(request("").resolve("x",|_,_|Ok(Some("invalid\n".into()))).is_err());

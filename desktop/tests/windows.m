@@ -36,7 +36,8 @@ int main(int argc, char **argv) {
                         if (distance<100 && distance>20) near=YES;
                         if (i==15) printf("badge to cursor %.1f pt\n",distance);
                     }
-                    if (w==552 && h>=502) form = YES;
+                    // WindowServer may omit five points of border on each side.
+                    if ((w==888 || w==878) && h>=666) form = YES;
                     if (!settings && (w > 48 || h > 48)) unexpected = YES;
                 }
             }

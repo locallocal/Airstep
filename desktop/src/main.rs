@@ -2,6 +2,7 @@
 
 mod state;
 mod vault;
+mod profile;
 mod outbox;
 #[cfg(any(not(target_os="macos"), test))]
 mod speech;
@@ -92,6 +93,8 @@ impl App {
         let mut cmd = Command::new(python);
         #[cfg(all(target_os = "macos", not(test)))]
         cmd.env("AIRSTEP_VISION", env::current_exe()?);
+        #[cfg(all(target_os="macos",test))]
+        cmd.env("AIRSTEP_VISION","/usr/bin/false").env_remove("GEMINI_API_KEY");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -125,10 +128,18 @@ impl App {
             #[cfg(not(test))]
             native::wake();
         });
+        let mut state=State::new();
+        if args.is_empty() && !cfg!(any(test,feature="native-test")) {
+            state.prefs=profile::Preferences::desktop();
+        }
+        #[cfg(feature="native-test")]
+        if let Some(dir)=env::var_os("AIRSTEP_TEST_PROFILE_DIR") {
+            state.prefs=profile::Preferences::open(PathBuf::from(dir).join("fixture.conf"));
+        }
         Ok(Self {
             #[cfg(any(not(target_os="macos"), test))]
             voice,
-            child: Some(child), input: Some(input), replies, state: State::new(), stop_acks: 0, closing: false })
+            child: Some(child), input: Some(input), replies, state, stop_acks: 0, closing: false })
     }
 
     fn write(&mut self, line: Option<String>) {
@@ -174,7 +185,8 @@ impl App {
                         }
                         #[cfg(any(not(target_os="macos"), test))]
                         if let Some((kind, value)) = &self.state.form {
-                            if kind=="saved" { self.voice.configure(value); }
+                            if kind=="saved" || kind=="resumed" { self.voice.configure(value); }
+                            if kind=="resumed" { self.voice.resume(); }
                         }
                         #[cfg(any(not(target_os="macos"), test))]
                         if line.starts_with("service\t") || line.starts_with("stopped\t") {
@@ -200,9 +212,6 @@ impl App {
         }
         #[cfg(any(not(target_os="macos"), test))]
         let event = {
-            if self.state.phase==Phase::Idle && matches!(event,Some(Event::Resume)) {
-                self.voice.resume();
-            }
             if self.state.phase == Phase::Offline || matches!(event,
                 Some(Event::Escape | Event::Stop | Event::Quit | Event::Full | Event::Collapse)) {
                 self.voice.stop();
@@ -217,6 +226,8 @@ impl App {
         if let Some(event) = event {
             self.closing |= matches!(event, Event::Quit);
             let line = self.state.event(event, now);
+            #[cfg(any(not(target_os="macos"), test))]
+            if self.state.form.as_ref().is_some_and(|(kind,_)|kind=="listen") { self.voice.resume(); }
             self.write(line);
         }
         changed
@@ -251,6 +262,7 @@ fn dispatch(event: Option<Event>) {
         let app = guard.as_mut()?;
         app.update(event).then(|| {
             let mode = if app.state.standalone { format!("{} · 独立", app.state.mode) }
+                       else if app.state.mode.contains("MiniCPM Realtime") { format!("{} · 本机网关", app.state.mode) }
                        else if app.state.external { format!("{} · 外部", app.state.mode) }
                        else { app.state.mode.to_owned() };
             #[cfg(not(target_os="macos"))]
@@ -272,9 +284,11 @@ fn dispatch(event: Option<Event>) {
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().skip(1).filter(|s| s != "--show" && s != "--settings" && s != "--no-mic" && s != "--no-screen").collect();
     #[cfg(target_os = "macos")]
-    if args == ["--realtime-stdio"] {
-        extern "C" { fn air_realtime() -> i32; }
-        std::process::exit(unsafe { air_realtime() });
+    if args.len()==1 && matches!(args[0].as_str(), "--realtime-stdio" | "--gemini-live-stdio" |
+        "--gemini-duplex-stdio" | "--qwen-live-stdio" | "--doubao-live-stdio" | "--minicpm-live-stdio" | "--minicpm-video-stdio") {
+        extern "C" { fn air_realtime(kind: *const std::os::raw::c_char) -> i32; }
+        let kind = std::ffi::CString::new(args[0].as_str()).unwrap();
+        std::process::exit(unsafe { air_realtime(kind.as_ptr()) });
     }
     #[cfg(target_os = "macos")]
     if args == ["--vision-stdin"] {
@@ -336,4 +350,63 @@ mod tests {
         app.update(Some(Event::Quit));
         wait(&mut app, Phase::Offline);
     }
+}
+
+#[cfg(all(test,target_os="macos"))]
+#[test]
+fn restart_gemini_without_capture_or_key_echo() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    fn wait(app:&mut App, expected:&str) -> String {
+        for _ in 0..300 {
+            app.update(None);
+            if let Some((kind,value))=app.state.form.take() {
+                assert_eq!(kind,expected,"{}",app.state.message);
+                return value;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no {expected} reply");
+    }
+    let dir=env::temp_dir().join(format!("restart-{}",std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path=dir.join("desktop.conf");
+    let launch=|| {
+        let mut app=App::launch(&[]).unwrap();
+        app.state.prefs=profile::Preferences::open(path.clone());
+        app
+    };
+    let fields="gemini-live|gemini-live-1||||1|1|1|0111101";
+    let mut first=launch();
+    while first.state.phase==Phase::Starting {
+        first.update(None);
+        thread::sleep(Duration::from_millis(10));
+    }
+    first.update(Some(Event::Configure(format!("0|{fields}"),"test-vault-only".into())));
+    wait(&mut first,"saved");
+    let saved=fs::read_to_string(&path).unwrap();
+    assert_eq!(saved,format!("v1|{fields}|"));
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode()&0o777,0o600);
+    first.update(Some(Event::Configure("1|local|broken|65536|||1|1|0".into(),String::new())));
+    wait(&mut first,"invalid");
+    assert_eq!(fs::read_to_string(&path).unwrap(),saved);
+    drop(first);
+
+    let mut second=launch();
+    assert_eq!(wait(&mut second,"available"),format!("0|{fields}"));
+    assert!(!second.voice.enabled && !second.state.external && second.state.prefs.needs_restore);
+    second.update(Some(Event::Full));
+    assert_eq!(wait(&mut second,"settings"),format!("0|{fields}"));
+    assert!(!second.state.external && second.state.prefs.pending.is_none());
+    second.update(Some(Event::Resume));
+    wait(&mut second,"resumed");
+    assert!(second.state.mode.contains("Gemini Live") && !second.state.prefs.needs_restore);
+    second.update(Some(Event::Configure("1|local|||||0|0|0".into(),String::new())));
+    wait(&mut second,"saved");
+    drop(second);
+    let mut third=launch();
+    assert!(wait(&mut third,"available").starts_with("0|local|||||0|0|0|"));
+    assert!(!third.state.prefs.needs_restore && !third.state.external);
+    drop(third);
+    fs::remove_dir_all(dir).unwrap();
 }

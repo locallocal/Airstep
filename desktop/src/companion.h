@@ -1,4 +1,4 @@
-// A single click-through silhouette. The two cuts follow the app icon's fold.
+// Click-through cursor badge with a signal beacon.
 @interface AirCompanion : NSView
 @property(nonatomic) BOOL listening, waiting, hearing;
 @property(nonatomic, strong) NSTimer *pulse;
@@ -46,19 +46,26 @@
     shadow.shadowOffset = NSMakeSize(0,-1);
     shadow.shadowColor = [NSColor.blackColor colorWithAlphaComponent:.25];
     [shadow set];
-    [[NSColor colorWithSRGBRed:.09 green:.105 blue:.12 alpha:1] setFill];
+    [card() setFill];
     [wing fill];
     [NSGraphicsContext restoreGraphicsState];
-    [[NSColor.whiteColor colorWithAlphaComponent:.93] setStroke];
+    [[ink() colorWithAlphaComponent:.94] setStroke];
     wing.lineWidth = 1.5;
     [wing stroke];
-    NSColor *ink = self.waiting ? NSColor.systemOrangeColor :
-        self.hearing ? NSColor.systemMintColor : NSColor.whiteColor;
-    [ink setFill];
+
+    // Closed eyes when paused. Keep the face legible without relying on color.
+    BOOL awake=self.listening || self.waiting || self.hearing;
+    NSColor *eyes=self.waiting ? amber() : self.hearing ? signalRed() : ink();
+    [eyes setFill];
     for (int i=0; i<2; i++) {
         CGFloat height = 7.5 + (i ? 2.2 : -2.2)*self.beat;
-        NSRect eye = self.listening || self.waiting ? NSMakeRect(15+i*8,20.75-height/2,3.6,height) : NSMakeRect(14+i*8,19,5,2);
-        [[NSBezierPath bezierPathWithRoundedRect:eye xRadius:1.8 yRadius:1.8] fill];
+        NSRect eye = awake ? NSMakeRect(15+i*8,20.75-height/2,3.6,height) : NSMakeRect(14+i*8,19,5,2);
+        [plate(eye,1.8) fill];
+    }
+    if (awake) {
+        [card() setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(27,24,9,9)] fill];
+        light(31.5,28.5,self.hearing ? 3.25+.35*self.beat : 3.1,self.waiting ? amber() : signalRed(),NO);
     }
     [NSGraphicsContext restoreGraphicsState];
 }
@@ -84,7 +91,7 @@ static NSPanel *floating(NSSize size) {
 // The badge travels independently of the system cursor. Keep both the
 // caption and badge on the same side of the point or highlighted control.
 static NSPoint badgePosition(NSRect area, NSRect anchor, CGFloat bubbleWidth, BOOL *right) {
-    CGFloat room = 66 + (bubbleWidth>0 ? bubbleWidth+4 : 0);
+    CGFloat room = 15 + 42 + 4 + (bubbleWidth>0 ? bubbleWidth+6 : 0);
     CGFloat leftSpace = NSMinX(anchor)-NSMinX(area);
     CGFloat rightSpace = NSMaxX(area)-NSMaxX(anchor);
     *right = rightSpace>=room || rightSpace>=leftSpace;

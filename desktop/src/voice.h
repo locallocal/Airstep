@@ -10,10 +10,17 @@
 @interface AirLevel : NSObject {
 @public
     atomic_uint_fast64_t lastSound, firstSound;
+    atomic_uint strength;
 }
 @end
 @implementation AirLevel
 @end
+// A late transcript can already include part of the quiet interval. Keep a
+// separate minimum for text revisions and fall back if the meter is stale.
+static double endpointDelay(double quiet) {
+    if (quiet<0 || quiet>.75) return .42;
+    return MAX(.20,.42-quiet);
+}
 static void observeLevel(AirLevel *meter, AVAudioPCMBuffer *buf, uint64_t stamp) {
     float *const *samples = buf.floatChannelData;
     if (!samples || !buf.frameLength) return;
@@ -25,6 +32,7 @@ static void observeLevel(AirLevel *meter, AVAudioPCMBuffer *buf, uint64_t stamp)
         sum += value * value;
         count++;
     }
+    atomic_store_explicit(&meter->strength,count ? (unsigned)MIN(100.,sqrt(sum/count)*900.) : 0,memory_order_relaxed);
     if (count && sum > count * 0.00001f) {
         uint_fast64_t expected=0;
         atomic_compare_exchange_strong(&meter->firstSound,&expected,stamp);
@@ -44,13 +52,16 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
 @property (strong) SFSpeechRecognitionTask *task;
 @property (strong) NSTimer *deadline, *silence;
 @property (copy) NSString *language, *partial;
+@property double pcmRate;
 @property (copy) void (^pcm)(NSData *);
 @property (copy) void (^update)(NSString *, AirStage);
 @property NSUInteger serial, failures;
-@property BOOL active, tapped;
+@property BOOL active, tapped, singleShot;
 - (void)stop;
 - (void)start;
+- (void)finishAudio;
 - (BOOL)hearing;
+- (double)quietSeconds;
 @end
 
 @implementation AirVoice
@@ -109,6 +120,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
     if (self.partial.length) self.health = @"没有最终转写，请停顿后再说";
     else if (error) self.health = @"设备端语音识别中断，正在重试";
     [self clearTurn];
+    if (self.singleShot) return;
     self.failures = error ? self.failures + 1 : 0;
     if (self.failures >= 3) {
         [self fail:@"设备端识别连续失败，已暂停。请检查听写语言和麦克风。"];
@@ -126,7 +138,9 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
 }
 
 - (void)endIfQuiet {
-    if (self.hearing) self.silence = [self after:0.09 run:^{ [self endIfQuiet]; }];
+    double quiet = [self quietSeconds];
+    if (quiet>=0 && quiet<.42)
+        self.silence = [self after:MAX(.01,.42-quiet) run:^{ [self endIfQuiet]; }];
     else [self finishAudio];
 }
 
@@ -147,7 +161,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
         self.update(text,Partial);
         if (token != self.serial) return;
         // Endpoint on quiet audio, independent of the words being spoken.
-        self.silence = [self after:0.42 run:^{ [self endIfQuiet]; }];
+        if (!self.singleShot) self.silence = [self after:endpointDelay([self quietSeconds]) run:^{ [self endIfQuiet]; }];
     }
 }
 
@@ -159,7 +173,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
         return;
     }
     if (!self.recognizer.supportsOnDeviceRecognition) {
-        [self fail:@"此语言的设备端识别不可用，请点菜单栏 A 切换语言。"];
+        [self fail:@"此语言的设备端识别不可用，请点菜单栏阶梯图标切换语言。"];
         return;
     }
     if (!self.recognizer.available) { [self nextTurn:YES]; return; }
@@ -182,7 +196,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
         self.speechStart=0;
         self.level = meter;
         self.listeningSince = NSProcessInfo.processInfo.systemUptime;
-        AirPCM *track = self.pcm ? [[AirPCM alloc] initWithFormat:format] : nil;
+        AirPCM *track = self.pcm ? [[AirPCM alloc] initWithFormat:format rate:self.pcmRate] : nil;
         if (self.pcm && !track) { [self fail:@"音频转换不可用。"]; return; }
         track.output = ^(NSData *data) {
             if (token==self.serial && self.active && self.pcm) self.pcm(data);
@@ -230,14 +244,16 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
     self.deadline = [self after:45 run:^{ [self finishAudio]; }];
 }
 
-- (BOOL)hearing {
+- (double)quietSeconds {
     AirLevel *level = self.level;
-    if (!level) return NO;
+    if (!level) return -1;
     uint64_t last = atomic_load_explicit(&level->lastSound,memory_order_relaxed);
-    if (!last) return NO;
-    mach_timebase_info_data_t base;
-    mach_timebase_info(&base);
-    return (mach_absolute_time()-last)*(double)base.numer/base.denom < 300000000;
+    if (!last) return -1;
+    return [AVAudioTime secondsForHostTime:mach_absolute_time()-last];
+}
+- (BOOL)hearing {
+    double quiet=[self quietSeconds];
+    return quiet>=0 && quiet<.30;
 }
 
 - (NSString *)diagnostic {

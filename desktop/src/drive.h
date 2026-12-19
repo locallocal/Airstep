@@ -15,33 +15,49 @@ static BOOL defaultBrowser(void) {
     return app && [app.standardizedURL isEqual:airDestination(7).standardizedURL];
 }
 
-// Never send Return to a web document or arbitrary form. Require a text
-// control in the default browser's own toolbar, outside all AXWebArea nodes.
-static BOOL addressBar(id field, id window) {
-    if (!field || !window || !defaultBrowser() ||
-        ![axValue(field,kAXWindowAttribute) isEqual:window] ||
-        ![axValue(field,kAXRoleAttribute) isEqual:@"AXTextField"] ||
-        ![axValue(field,kAXEnabledAttribute) isEqual:@YES] ||
-        [axValue(field,kAXSubroleAttribute) isEqual:@"AXSecureTextField"]) return NO;
-    // Browser toolbar labels differ by locale. Exclude secondary fields
-    // unless the accessibility tree can identify the location field.
-    NSString *label = [NSString stringWithFormat:@"%@ %@ %@",axValue(field,kAXIdentifierAttribute) ?: @"",
-        axValue(field,kAXDescriptionAttribute) ?: @"", axValue(field,kAXTitleAttribute) ?: @""];
-    BOOL location = NO;
-    for (NSString *part in @[@"address",@"location",@"omnibox",@"url",@"地址",@"网址",@"智能搜索"]) {
-        if ([label localizedCaseInsensitiveContainsString:part]) { location=YES; break; }
+static BOOL locationField(NSArray *fields, id window) {
+    if (fields.count!=7 || ![fields[0] isEqual:window] ||
+        ![fields[1] isEqual:@"AXTextField"] || ![fields[2] isEqual:@YES] ||
+        [fields[3] isEqual:@"AXSecureTextField"]) return NO;
+    // Optional attributes may be AX errors. Only match actual strings.
+    for (NSUInteger i=4;i<7;i++) {
+        if (![fields[i] isKindOfClass:NSString.class]) continue;
+        for (NSString *part in @[@"address",@"location",@"omnibox",@"url",@"地址",@"网址",@"智能搜索"]) {
+            if ([fields[i] localizedCaseInsensitiveContainsString:part]) return YES;
+        }
     }
-    if (!location) return NO;
+    return NO;
+}
+
+// Batch attributes per node, without caching across observations or input.
+// Require a text control in the default browser's own toolbar.
+static BOOL addressBar(id field, id window) {
+    if (!field || !window || CFGetTypeID((__bridge CFTypeRef)field)!=AXUIElementGetTypeID() ||
+        !defaultBrowser()) return NO;
+    NSArray *fields = attributes((__bridge AXUIElementRef)field,
+        @[@"AXWindow",@"AXRole",@"AXEnabled",@"AXSubrole",@"AXIdentifier",@"AXDescription",@"AXTitle"]);
+    if (!locationField(fields,window)) return NO;
     BOOL toolbar = NO;
-    for (int i=0;i<16 && field;i++,field=axValue(field,kAXParentAttribute)) {
-        NSString *role = axValue(field,kAXRoleAttribute);
+    for (int i=0;i<16 && field;i++) {
+        if (CFGetTypeID((__bridge CFTypeRef)field)!=AXUIElementGetTypeID()) return NO;
+        NSArray *node = attributes((__bridge AXUIElementRef)field,@[@"AXRole",@"AXParent"]);
+        NSString *role = node[0];
+        if (![role isKindOfClass:NSString.class]) return NO;
         if ([role isEqual:@"AXWebArea"] || [role isEqual:@"AXSheet"]) return NO;
         if ([role isEqual:@"AXToolbar"]) toolbar = YES;
         if ([field isEqual:window]) return toolbar;
+        field=node[1];
     }
     return NO;
 }
 static void clearTyped(void) { typedField = typedWindow = nil; typedQuery = nil; }
+
+// Some browser toolbars allow a value write but no selected-text write.
+// Never overwrite an existing unselected address or use this in web content.
+static BOOL wholeAddress(id value, CFRange range) {
+    return [value isKindOfClass:NSString.class] && range.location==0 &&
+        range.length>=0 && (NSUInteger)range.length==[value length];
+}
 
 // A passive monitor guards a pending command or recent navigation window.
 // No key characters are retained.
@@ -49,7 +65,6 @@ typedef struct {
     int kind, value;
     BOOL cancelled;
     pid_t pid;
-    CGPoint pointer;
     AXUIElementRef window;
     CFTimeInterval expires, dispatchAt;
     CFMachPortRef tap;
@@ -57,6 +72,18 @@ typedef struct {
 } AirHandoff;
 
 static AirHandoff handoff;
+// Bind scroll to the point under the cursor at command start. Moving the
+// cursor later must neither redirect the wheel nor move the user's cursor.
+static CGPoint scrollAnchor;
+static BOOL scrollAnchorValid;
+static void rememberScrollAnchor(void) {
+    CGEventRef event=CGEventCreate(NULL);
+    scrollAnchorValid=event!=NULL;
+    if (event) {
+        scrollAnchor=CGEventGetLocation(event);
+        CFRelease(event);
+    }
+}
 
 static void disarm(void) {
     if (handoff.source) {
@@ -88,7 +115,7 @@ static CGEventRef observe(CGEventTapProxy proxy, CGEventType type, CGEventRef ev
         handoff.cancelled = YES;
         return event;
     }
-    // A physical takeover cancels even if the pointer moves back.
+    if (type==kCGEventMouseMoved) return event;
     if (CGEventGetIntegerValueField(event,kCGEventSourceUnixProcessID) != getpid())
         handoff.cancelled = YES;
     return event;
@@ -115,7 +142,7 @@ static int simulatedDirect, simulatedKind;
 static NSString *simulatedText;
 #endif
 void air_input(int kind, int arg) {
-    if (!kind) { disarm(); return; }
+    if (!kind || panel.guide) { disarm(); return; }
     if (handoff.kind) return;
     handoff.kind = kind;
     handoff.value = arg;
@@ -136,12 +163,8 @@ void air_input(int kind, int arg) {
         return;
     }
     handoff.pid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
-    CGEventRef location = CGEventCreate(NULL);
-    if (!location) { handoff.cancelled = YES; return; }
-    handoff.pointer = CGEventGetLocation(location);
-    CFRelease(location);
     CGEventMask events = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) |
-        CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventMouseMoved) |
+        CGEventMaskBit(kCGEventFlagsChanged) |
         CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventLeftMouseUp) |
         CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventRightMouseUp) |
         CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventOtherMouseUp) |
@@ -163,11 +186,6 @@ static BOOL performGesture(void) {
     BOOL same = current && handoff.window && CFEqual(current,handoff.window);
     if (current) CFRelease(current);
     if (!same || !canDrive() || IsSecureEventInputEnabled()) return NO;
-    CGEventRef position = CGEventCreate(NULL);
-    if (!position) return NO;
-    CGPoint here = CGEventGetLocation(position);
-    CFRelease(position);
-    if (!CGPointEqualToPoint(here,handoff.pointer)) return NO;
     if (handoff.kind==6 || handoff.kind==7) {
         BOOL submit = handoff.kind==7;
         if (!defaultBrowser()) return NO;
@@ -176,7 +194,10 @@ static BOOL performGesture(void) {
             if (!typedQuery.length || ![typedField isEqual:field] ||
                 ![typedWindow isEqual:(__bridge id)handoff.window] || !addressBar(field,typedWindow) ||
                 ![typedQuery isEqual:axValue(field,kAXValueAttribute)] ||
-                ![focusedField(handoff.pid) isEqual:field]) return NO;
+                ![focusedField(handoff.pid) isEqual:field]) {
+                AIR_STAGE("submit-binding-mismatch");
+                return NO;
+            }
         }
         CGKeyCode key = submit ? kVK_Return : kVK_ANSI_L;
         CGEventRef down = CGEventCreateKeyboardEvent(NULL,key,true);
@@ -216,15 +237,30 @@ static BOOL performGesture(void) {
         NSValue *range = axValue(field,kAXSelectedTextRangeAttribute);
         CFRange selectionRange;
         if (!range || CFGetTypeID((__bridge CFTypeRef)range)!=AXValueGetTypeID() ||
-            !AXValueGetValue((__bridge AXValueRef)range,kAXValueCFRangeType,&selectionRange) || (!address && selectionRange.length!=0) ||
-            AXUIElementIsAttributeSettable(node,kAXSelectedTextAttribute,&editable)!=kAXErrorSuccess || !editable ||
-            ![focusedField(handoff.pid) isEqual:field] || handoff.cancelled || IsSecureEventInputEnabled() ||
+            !AXValueGetValue((__bridge AXValueRef)range,kAXValueCFRangeType,&selectionRange) ||
+            (!address && selectionRange.length!=0)) {
+            AIR_STAGE("selection-unavailable");
+            return NO;
+        }
+        CFStringRef attribute = kAXSelectedTextAttribute;
+        if (AXUIElementIsAttributeSettable(node,attribute,&editable)!=kAXErrorSuccess || !editable) {
+            attribute = kAXValueAttribute;
+            if (!address || !wholeAddress(axValue(field,kAXValueAttribute),selectionRange) ||
+                AXUIElementIsAttributeSettable(node,attribute,&editable)!=kAXErrorSuccess || !editable) {
+                AIR_STAGE("text-not-writable");
+                return NO;
+            }
+            AIR_STAGE("address-value");
+        }
+        if (![focusedField(handoff.pid) isEqual:field] || handoff.cancelled || IsSecureEventInputEnabled() ||
+            !handoff.tap || !CGEventTapIsEnabled(handoff.tap) ||
             !unmodified(CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState)) ||
             NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=handoff.pid ||
             NSProcessInfo.processInfo.systemUptime>=handoff.expires) return NO;
         actionAt = NSProcessInfo.processInfo.systemUptime;
         afterStamp = mach_absolute_time();
-        BOOL ok = AXUIElementSetAttributeValue(node,kAXSelectedTextAttribute,(__bridge CFStringRef)insertText)==kAXErrorSuccess;
+        BOOL ok = AXUIElementSetAttributeValue(node,attribute,(__bridge CFStringRef)insertText)==kAXErrorSuccess;
+        if (!ok) { AIR_STAGE("text-write-failed"); }
         if (ok && address) {
             typedField = field;
             typedWindow = (__bridge id)handoff.window;
@@ -243,10 +279,11 @@ static BOOL performGesture(void) {
         afterStamp = mach_absolute_time();
         return AXUIElementPerformAction((__bridge AXUIElementRef)match.element,kAXPressAction)==kAXErrorSuccess;
     }
-    if (handoff.kind != 2) {
+    if (handoff.kind == 1) {
+        if (!scrollAnchorValid) return NO;
         AXUIElementRef system = AXUIElementCreateSystemWide(), hit = NULL;
         AXUIElementSetMessagingTimeout(system, .15);
-        AXUIElementCopyElementAtPosition(system,here.x,here.y,&hit);
+        AXUIElementCopyElementAtPosition(system,scrollAnchor.x,scrollAnchor.y,&hit);
         CFRelease(system);
         if (!hit) return NO;
         CFTypeRef target = NULL;
@@ -262,6 +299,7 @@ static BOOL performGesture(void) {
         case 1:
             if (handoff.value == 0 || handoff.value < -5 || handoff.value > 5) return NO;
             first = CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitLine,1,handoff.value);
+            if (first) CGEventSetLocation(first,scrollAnchor);
             break;
         case 2:
             switch (handoff.value) {

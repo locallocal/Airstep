@@ -31,11 +31,39 @@ fn windows_speech(script: &str) -> Command {
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { Record, Recognize }
 
+// arecord emits mono S16_LE at 16 kHz. Keep six seconds as a hard cap
+// for quiet speakers or noisy rooms, rather than a mandatory wait.
+const CHUNK: usize = 320 * 2; // 20 ms
+const LIMIT: usize = 300 * CHUNK;
+fn read_pcm(mut input: impl Read) -> io::Result<Vec<u8>> {
+    let mut audio = Vec::with_capacity(LIMIT);
+    let mut block = [0u8;CHUNK];
+    let (mut sound, mut quiet) = (0,0);
+    while audio.len() < LIMIT {
+        input.read_exact(&mut block)?;
+        audio.extend_from_slice(&block);
+        let energy = block.chunks_exact(2).map(|b| {
+            let sample = i64::from(i16::from_le_bytes([b[0],b[1]]));
+            sample*sample
+        }).sum::<i64>() / 320;
+        if energy >= 300*300 { sound += 1; }
+        if energy < 100*100 {
+            quiet += 1;
+            if quiet >= 30 && sound >= 8 { break; }
+            if quiet >= 30 { sound = 0; }
+        } else {
+            quiet = 0;
+        }
+    }
+    Ok(audio)
+}
+
 struct Job {
     child: Child,
     kind: Kind,
     deadline: Instant,
     output: Receiver<Vec<u8>>,
+    received: Option<Vec<u8>>,
 }
 
 impl Drop for Job {
@@ -58,12 +86,20 @@ impl Job {
         thread::spawn(move || {
             if writer.write_all(&input).is_err() { return; }
             drop(writer);
-            let mut data = Vec::new();
-            if reader.take(192001).read_to_end(&mut data).is_ok() && data.len() <= 192000 {
-                let _ = send.send(data);
+            let data = if kind==Kind::Record {
+                let Ok(data) = read_pcm(reader) else { return };
+                data
+            } else {
+                let mut data=Vec::new();
+                if reader.take(192001).read_to_end(&mut data).is_err() || data.len()>192000 { return; }
+                data
+            };
+            if send.send(data).is_ok() {
+                #[cfg(not(test))]
+                crate::native::wake();
             }
         });
-        Ok(Self { child, kind, deadline: Instant::now() + Duration::from_secs(seconds), output })
+        Ok(Self { child, kind, deadline: Instant::now() + Duration::from_secs(seconds), output, received:None })
     }
 }
 
@@ -83,7 +119,7 @@ impl Voice {
         let value = |key| args.windows(2).find(|p| p[0] == key).map(|p| p[1].clone());
         let service = value("--stt-port").map(|p| (p, value("--stt-model").unwrap_or_else(|| "whisper-1".into())));
         let enabled = !cfg!(test) && !std::env::args().any(|s| s=="--no-mic") && (cfg!(windows) || service.is_some());
-        Self { job: None, service, python, root, enabled, available: enabled, stop_only:false, next: Instant::now() }
+        Self { job: None, service, python, root, enabled:false, available: enabled, stop_only:false, next: Instant::now() }
     }
 
     pub fn configure(&mut self, pair: &str) {
@@ -126,20 +162,31 @@ impl Voice {
             self.start(state);
         }
         let job = self.job.as_mut()?;
-        let result = match job.child.try_wait() {
-            Ok(None) if Instant::now() < job.deadline => return None,
-            Ok(Some(status)) if status.success() => match job.output.try_recv() {
-                Ok(bytes) => Some(bytes),
-                Err(mpsc::TryRecvError::Empty) if Instant::now() < job.deadline => return None,
-                _ => None,
-            },
-            _ => None,
-        };
+        if Instant::now()>=job.deadline { self.failed(state); return None; }
+        if job.received.is_none() {
+            match job.output.try_recv() {
+                Ok(bytes) => job.received=Some(bytes),
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(_) => { self.failed(state); return None; }
+            }
+        }
+        // Only our own endpoint detector can return a short recording. Drop
+        // reaps arecord before transcription, even if its pipe is still live.
+        let early=job.kind==Kind::Record && job.received.as_ref().is_some_and(|b|b.len()<LIMIT);
+        if !early {
+            match job.child.try_wait() {
+                Ok(None) => return None,
+                Ok(Some(status)) if status.success() => (),
+                _ => { self.failed(state); return None; }
+            }
+        }
+        let result=job.received.take();
         let kind = job.kind;
         self.job = None;
         self.next = Instant::now() + Duration::from_millis(200);
         if let Some(bytes) = result {
-            if kind == Kind::Record && bytes.len() == 192000 {
+            if kind == Kind::Record {
+                if bytes.iter().all(|&b|b==0) { return None; }
                 if let Some((port, name)) = &self.service {
                     let mut cmd = Command::new(&self.python);
                     cmd.current_dir(&self.root).args(["-B","-X","utf8","-c",
@@ -154,10 +201,6 @@ impl Voice {
                     if crate::state::stop_phrase(&text) { self.stop(); return Some(Event::Stop); }
                     if self.stop_only || state.phase!=Phase::Idle { return None; }
                     if text.trim().is_empty() || text.chars().any(char::is_control) { return None; }
-                    if state.external && !text.starts_with("助手") && !text.to_ascii_lowercase().starts_with("airstep ") {
-                        state.message="外部模型请用“助手”开头。".into();
-                        return None;
-                    }
                     return Some(Event::Ask(text));
                 }
             }
@@ -170,6 +213,19 @@ impl Voice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_pcm_endpoints_are_bounded_and_keep_pauses() {
+        let blocks=|level:i16, n:usize| level.to_le_bytes().repeat(n*320);
+        let spoken=[blocks(1200,15),blocks(0,25),blocks(900,10),blocks(10,100)].concat();
+        assert_eq!(read_pcm(spoken.as_slice()).unwrap(),spoken[..80*CHUNK]);
+        for level in [0,150,i16::MIN] {
+            assert_eq!(read_pcm(blocks(level,300).as_slice()).unwrap().len(), LIMIT);
+        }
+        let click=[blocks(900,2),blocks(0,298)].concat();
+        assert_eq!(read_pcm(click.as_slice()).unwrap().len(),LIMIT);
+        assert!(read_pcm(&spoken[..55*CHUNK]).is_err());
+    }
 
     #[test]
     fn disabled_voice_never_opens_device() {
@@ -187,6 +243,7 @@ mod tests {
         let mut voice = Voice::new(&[], PathBuf::new(), PathBuf::new());
         let mut state = State::new();
         state.phase = Phase::Idle;
+        state.external = true;
         voice.job = Some(Job::start(Command::new("/bin/cat"), "下一页".as_bytes().to_vec(),
                                     Kind::Recognize, 3).unwrap());
         let mut received = false;

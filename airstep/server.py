@@ -53,20 +53,21 @@ class Server(ThreadingHTTPServer):
         if set(data) not in (fields, fields | {"provider", "images", "consent"}):
             raise ValueError("服务设置不完整。")
         kind = data.get("provider", "local")
-        if (credential or preflight) and kind not in ("openai","realtime","anthropic","gemini","qwen","openrouter","custom"):
+        live = ("realtime","gemini-live","gemini-duplex","qwen-live","doubao-live","minicpm-live","minicpm-video")
+        if (credential or preflight) and kind not in ("openai","realtime","gemini-live","gemini-duplex","qwen-live","doubao-live","anthropic","gemini","qwen","openrouter","custom"):
             raise ValueError("所选服务不接收 API Key。")
         if kind == "local":
             planner = endpoint(data["modelPort"], data["model"])
             model = LocalModel(*planner) if planner else None
         else:
-            if data.get("consent") is not True or data["modelPort"] is not None:
+            if data.get("consent") is not True or (kind not in ("minicpm-live","minicpm-video") and data["modelPort"] is not None):
                 raise ValueError("请先确认模型服务及数据去向。")
             planner = None
-            if kind == "realtime":
-                if not native_audio or not data["images"]:
+            if kind in live:
+                if not native_audio or data["images"] is not True:
                     raise ValueError("实时服务需要另行允许原始语音和画面。")
-                from .realtime import Realtime
-                model = Realtime(credential=credential, preflight=preflight)
+                from .live_models import live_model
+                model = live_model(kind, data["model"], data["modelPort"], credential, preflight)
                 data["model"] = model.name
             else:
                 model = connect(kind, data["model"], data["images"], credential=credential, preflight=preflight)
@@ -76,6 +77,9 @@ class Server(ThreadingHTTPServer):
         with self.session.lock:
             self.check_profile(profile)
             if preflight:
+                if kind=="qwen-live":
+                    import hashlib
+                    return hashlib.sha256(model.scope.encode()).hexdigest()
                 if kind=="custom":
                     import hashlib
                     return hashlib.sha256((model.host.lower()+model.prefix).encode()).hexdigest()

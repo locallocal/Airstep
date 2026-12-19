@@ -38,6 +38,8 @@ fn main() {
     }
     assert!(archive.status().unwrap().success());
     println!("cargo:rerun-if-changed=src/settings.h");
+    println!("cargo:rerun-if-changed=src/instruments.h");
+    println!("cargo:rerun-if-changed=src/airbar.h");
     println!("cargo:rerun-if-changed=src/media.h");
     println!("cargo:rerun-if-changed=src/stream.h");
     println!("cargo:rerun-if-changed=src/feedback.h");

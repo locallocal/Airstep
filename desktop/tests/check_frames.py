@@ -10,6 +10,7 @@ comparison = screen[screen.index('static NSData *fingerprint('):screen.index('#i
 harness = r'''
 #import <AppKit/AppKit.h>
 #define AIR_VIEW_TEST 1
+#define AIR_STAGE(label) ((void)0)
 #define IsSecureEventInputEnabled() NO
 #define Media 1
 static int count;
@@ -33,6 +34,7 @@ static double uptime(void) { return now; }
 @property void (*send)(int, const char *);
 @end
 @implementation Fixture
+- (BOOL)scopeCurrent { return YES; }
 - (void)stopTask:(id)sender { abort(); }
 @end
 static Fixture *panel;

@@ -7,10 +7,10 @@
 @property(copy) void (^output)(NSData *);
 @end
 @implementation AirPCM
-- (instancetype)initWithFormat:(AVAudioFormat *)input {
+- (instancetype)initWithFormat:(AVAudioFormat *)input rate:(double)rate {
     if ((self=[super init])) {
         AVAudioFormat *out = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16
-            sampleRate:24000 channels:1 interleaved:YES];
+            sampleRate:rate channels:1 interleaved:YES];
         self.converter = [[AVAudioConverter alloc] initFromFormat:input toFormat:out];
         if (!self.converter) return nil;
         self.worker = dispatch_queue_create("app.airstep.pcm",DISPATCH_QUEUE_SERIAL);
@@ -19,7 +19,7 @@
     return self;
 }
 - (NSData *)convert:(AVAudioPCMBuffer *)buf {
-    AVAudioFrameCount frames = ceil(buf.frameLength*24000.0/buf.format.sampleRate)+64;
+    AVAudioFrameCount frames = ceil(buf.frameLength*self.converter.outputFormat.sampleRate/buf.format.sampleRate)+64;
     AVAudioPCMBuffer *out = [[AVAudioPCMBuffer alloc] initWithPCMFormat:self.converter.outputFormat frameCapacity:frames];
     __block BOOL used = NO;
     AVAudioConverterOutputStatus result = [self.converter convertToBuffer:out error:nil

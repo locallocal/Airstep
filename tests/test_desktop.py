@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from airstep.desktop import Guard, backend, drive, emit
+from airstep.desktop import Guard, armed, backend, drive, emit
 from airstep.planning import Action, parse
 
 KEY = SimpleNamespace(esc="escape", f8="f8", tab="tab", down="down")
@@ -84,6 +84,36 @@ class DesktopTests(unittest.TestCase):
                 emit(action, self.mouse, self.keyboard, self.cancel, lambda: True)
         self.mouse.Controller.assert_not_called()
         self.keyboard.Controller.assert_not_called()
+
+    def test_native_pointer_travel_and_takeover(self):
+        for system, suffix in [("Windows", "win32"), ("Linux", "xorg")]:
+            for event in ("on_click", "on_scroll", "on_press"):
+                with self.subTest(system=system, event=event):
+                    cancel = threading.Event()
+                    mouse, keyboard = Mock(), Mock(Key=KEY)
+                    for device in (mouse, keyboard):
+                        device.Listener.__module__ = device.Controller.__module__ = "pynput._" + suffix
+                    info = dict(system=system, backend=suffix, pynput=True)
+                    package = SimpleNamespace(mouse=mouse, keyboard=keyboard)
+                    with patch.dict(sys.modules, {"pynput": package}), patch(
+                            "airstep.desktop.capabilities", return_value=info), patch(
+                            "airstep.desktop.modifiers_down", return_value=False), patch(
+                            "airstep.desktop.foreground", return_value=9), patch(
+                            "airstep.desktop.scroll_target_matches", return_value=False), armed(cancel, direct=True) as send:
+                        callbacks = mouse.Listener.call_args.kwargs
+                        self.assertIsNone(callbacks["on_move"])
+                        send(parse("press tab"))
+                        self.assertFalse(cancel.is_set())
+                        with self.assertRaises(ValueError):
+                            send(parse("scroll -3"))
+                        mouse.Controller.return_value.scroll.assert_not_called()
+                        if event=="on_click":
+                            callbacks[event](1, 1, SimpleNamespace(name="left"), True)
+                        elif event=="on_scroll":
+                            callbacks[event](1, 1, 0, 1)
+                        else:
+                            keyboard.Listener.call_args.kwargs[event](KEY.esc)
+                        self.assertTrue(cancel.is_set())
 
     def test_backend_dispatch(self):
         env = {"XDG_SESSION_TYPE": "x11", "DISPLAY": ":0"}

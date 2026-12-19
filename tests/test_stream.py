@@ -195,6 +195,9 @@ for line in sys.stdin:
     if method=="turn/start":
         assert p["effort"]=="none" and p["threadId"]==str(thread)
         assert [i["type"] for i in p["input"]]==["text","image"]
+        if p["input"][0]["text"]=="stall before id":
+            print(json.dumps(dict(method="item/started",params={})))
+            continue
         result={"turn":{"id":str(msg["id"])}}
     print(json.dumps(dict(id=msg["id"],result=result)))
     if method=="turn/start":
@@ -210,6 +213,37 @@ for line in sys.stdin:
 
 
 class CodexTest(unittest.TestCase):
+    def test_revision_before_turn_id_releases_model(self):
+        from unittest.mock import patch
+        from airstep.codex_session import CodexSession
+        child = subprocess.Popen([sys.executable,"-u","-c",CODEX_PEER],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+        with patch("subprocess.run") as listing, patch("subprocess.Popen",return_value=child):
+            listing.return_value.stdout = b'[]'
+            link = CodexSession("synthetic","",{})
+        started=threading.Event()
+        cancelled=threading.Event()
+        original=link._next
+        def read(**kwargs):
+            event=original(**kwargs)
+            if event.get("method")=="item/started":
+                started.set()
+            return event
+        def request():
+            try:
+                link.decide(object(),"fixture","stall before id",URL)
+            except InterruptedError:
+                cancelled.set()
+        try:
+            link._next=read
+            threading.Thread(target=request,daemon=True).start()
+            self.assertTrue(started.wait(2))
+            link.interrupt()
+            self.assertTrue(cancelled.wait(1))
+            self.assertTrue(link.closed.is_set())
+        finally:
+            link.close()
+            child.wait(timeout=3)
+
     def test_warm_session_per_task(self):
         from unittest.mock import patch
         from airstep.codex_session import CodexSession

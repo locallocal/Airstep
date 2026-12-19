@@ -1,4 +1,4 @@
-// A wake-gated media track, independent of the single outstanding decision.
+// A trigger-gated media track, independent of the single outstanding decision.
 static NSMutableData *lead;
 static BOOL streaming, streamingAudio, encoding;
 static NSUInteger mediaGeneration;
@@ -17,6 +17,7 @@ static BOOL safeMedia(void) {
         panel.screen.display!=mediaDisplay || uptime()-panel.screen.time>1.5 ||
         IsSecureEventInputEnabled()) return NO;
 #if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
+    if (![panel.screen scopeCurrent]) return NO;
     if (AXIsProcessTrusted()) {
         pid_t pid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
         if ([axValue(focusedField(pid),kAXSubroleAttribute) isEqual:@"AXSecureTextField"]) return NO;
@@ -37,23 +38,32 @@ static void sendPCM(NSData *data) {
     NSString *line = [@"a:" stringByAppendingString:[data base64EncodedStringWithOptions:0]];
     panel.send(Media,line.UTF8String);
 }
+static BOOL needs16k(NSString *mode) {
+    return [mode containsString:@"Duplex"] || [mode containsString:@"Qwen Realtime"] ||
+        [mode containsString:@"Doubao Realtime"] || [mode containsString:@"MiniCPM Realtime"];
+}
 static void acceptPCM(NSData *data) {
-    if (IsSecureEventInputEnabled()) { lead=nil; return; }
+    if (IsSecureEventInputEnabled() || !panel.screen.active) { lead=nil; return; }
     if (!streaming) {
         if (!lead) lead = NSMutableData.new;
         [lead appendData:data];
-        if (lead.length>28800) [lead replaceBytesInRange:NSMakeRange(0,lead.length-28800) withBytes:NULL length:0];
+        NSUInteger limit = needs16k(panel.mode) ? 19200 : 28800;
+        if (lead.length>limit) [lead replaceBytesInRange:NSMakeRange(0,lead.length-limit) withBytes:NULL length:0];
     } else if (streamingAudio) {
+        if (![panel.screen scopeCurrent] || !panel.screen.frame) { lead=nil; return; }
         if (!lead) lead = NSMutableData.new;
         [lead appendData:data];
-        if (lead.length>=1920) { sendPCM(lead); lead=nil; }
+        if (lead.length>=(needs16k(panel.mode) ? 1280 : 1920)) { sendPCM(lead); lead=nil; }
     }
 }
+static BOOL liveMode(NSString *mode) {
+    return [mode containsString:@"Realtime"] || [mode containsString:@"Gemini Live"];
+}
 static void beginMedia(BOOL final) {
-    if (![panel.mode containsString:@"Realtime"]) return;
+    if (!liveMode(panel.mode)) return;
     if (!streaming) {
         mediaDisplay = panel.screen.display;
-        if (!safeMedia()) { lead = nil; return; }
+        if (!safeMedia()) { AIR_STAGE("unsafe-media"); lead = nil; return; }
         streaming = streamingAudio = YES;
         videoAt = encodeCost = 0;
         latestAuthority = 0;
@@ -68,14 +78,20 @@ static void beginMedia(BOOL final) {
 @end
 static void videoTick(void) {
     if (!streaming) return;
-    if (!safeMedia()) { [panel stopTask:nil]; return; }
+#if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
+    // After navigation, withhold all pictures until the new filter delivers.
+    if ((!streamingAudio || earlySent) && panel.screen.active && panel.screen.appOnly &&
+        (!panel.screen.frame || ![panel.screen scopeCurrent]) && !IsSecureEventInputEnabled()) return;
+#endif
+    if (!safeMedia()) { AIR_STAGE("media-stopped"); [panel stopTask:nil]; return; }
     if (decisionPicturesOnly) return;
     NSData *signature = panel.screen.last;
     if (encoding || uptime()<videoAt || !signature ||
         (lastVideo && !different(lastVideo,signature))) return;
     // The capture loop stays independent of encoding and network pressure.
     double started = uptime();
-    videoAt = started + MIN(1.5, MAX(streamingAudio ? .50 : .58, encodeCost*4));
+    double cadence = ([panel.mode containsString:@"Gemini Live"] || [panel.mode containsString:@"Qwen"]) ? 1.0 : (streamingAudio ? .50 : .58);
+    videoAt = started + MIN(1.5, MAX(cadence, encodeCost*4));
     uint64_t stamp = [panel.screen respondsToSelector:@selector(newest)] ?
         [(id<AirFrameSource>)panel.screen newest] : 0;
     if (stamp && stamp<=latestAuthority) return;

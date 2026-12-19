@@ -26,6 +26,7 @@ extern "C" fn action(code: c_int, input: *const c_char) {
         7 => Some(Event::Unlock),
         8 => Some(Event::Quit),
         11 => Some(Event::Revise),
+        12 => Some(Event::Resume),
         9 | 10 if !input.is_null() => {
             let text = unsafe { CStr::from_ptr(input) }.to_string_lossy().into_owned();
             Some(if code==9 {

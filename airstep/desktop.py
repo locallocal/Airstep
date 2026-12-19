@@ -142,6 +142,40 @@ def foreground(system):
             display.close()
 
 
+def scroll_target_matches(system, target):
+    """A native wheel event follows the pointer. Never scroll a different window."""
+    if not target:
+        return False
+    if system == "Windows":
+        import ctypes as c
+        from ctypes.wintypes import POINT, HWND
+        user = c.windll.user32
+        point = POINT()
+        if not user.GetCursorPos(c.byref(point)):
+            return False
+        user.WindowFromPoint.argtypes = [POINT]
+        user.WindowFromPoint.restype = HWND
+        user.GetAncestor.argtypes = [HWND, c.c_uint]
+        user.GetAncestor.restype = HWND
+        return user.GetAncestor(user.WindowFromPoint(point), 2) == target  # GA_ROOT
+    if system == "Linux":
+        from Xlib.display import Display
+        display = Display()
+        try:
+            # The focused window can be a child of a reparenting window manager.
+            window = display.screen().root
+            for _ in range(32):
+                reply = window.query_pointer()
+                if not reply.same_screen or not reply.child:
+                    return False
+                window = reply.child
+                if window.id == target:
+                    return True
+        finally:
+            display.close()
+    return False
+
+
 def modifiers_down(system):
     if system == "Windows":
         import ctypes
@@ -172,7 +206,9 @@ def armed(cancel, *, pin=False, direct=False):
         guard.down = True
         guard.ready.set()
     listeners = [
-        mouse.Listener(on_move=guard.move, on_click=guard.click,
+        # Native voice turns ignore pointer travel. The separate F8 workflow
+        # still requires movement as evidence that monitoring is working.
+        mouse.Listener(on_move=None if direct else guard.move, on_click=guard.click,
                        on_scroll=guard.scroll),
         keyboard.Listener(on_press=guard.press, on_release=guard.release),
     ]
@@ -215,7 +251,12 @@ def armed(cancel, *, pin=False, direct=False):
             if direct and action is None:
                 return
             guard.expect(action, info["backend"] == "xorg")
-            emit(action, mouse, keyboard, cancel, safe)
+            if direct and action.verb == "scroll":
+                current = foreground(info["system"])
+                emit(action, mouse, keyboard, cancel,
+                     lambda: safe() and scroll_target_matches(info["system"], current))
+            else:
+                emit(action, mouse, keyboard, cancel, safe)
 
         yield send
 

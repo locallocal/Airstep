@@ -22,12 +22,17 @@ __block double started = 0;
 [NSTimer scheduledTimerWithTimeInterval:0.005 repeats:YES block:^(NSTimer *test) {
     if (++ticks > 7500 || (stage>1 && stage<6 && !working && !(stage==2 && trials<2 && uptime()-started<.4))) { fprintf(stderr,"failed stage %d: %s\n",stage,panel.message.stringValue.UTF8String); exit(1); }
     if (stage==20 && preferences.window.visible) {
+        NSCAssert(NSEqualSizes(preferences.body.bounds.size, NSMakeSize(888,666)),@"full form");
+        [preferences.routes.lastObject performClick:nil];
+        NSCAssert([preferences.service isEqual:@"codex"],@"external service");
+        [preferences.routes.firstObject performClick:nil];
+        NSCAssert(preferences.local && preferences.unlinked,@"local service");
         [preferences.provider selectItemAtIndex:2];
         [preferences select:nil];
         NSCAssert(preferences.audio.enabled && !preferences.only.hidden, @"live audio requires separate grant");
         NSCAssert([preferences.apiKey isKindOfClass:NSSecureTextField.class] &&
                   !preferences.apiKey.hidden && !preferences.apiKey.stringValue.length, @"masked entry");
-        sampleView(preferences.window.contentView,@"realtime.png");
+        sampleView(preferences.body,@"realtime.png");
         [preferences.provider selectItemAtIndex:1];
         [preferences select:nil];
         NSCAssert(!preferences.audio.enabled && !preferences.audio.state,@"no Codex raw audio");
@@ -37,7 +42,7 @@ __block double started = 0;
     }
     if (stage==21 && preferences.save.enabled) {
         NSCAssert([preferences.status.stringValue containsString:@"确认"],@"missing sharing gate");
-        sampleView(preferences.window.contentView,@"codex.png");
+        sampleView(preferences.body,@"codex.png");
         [preferences.provider selectItemAtIndex:0];
         [preferences select:nil];
         preferences.model.stringValue = @"fixture";
@@ -55,7 +60,31 @@ __block double started = 0;
     if (stage==23 && preferences.window.visible) {
         NSCAssert([preferences.model.stringValue isEqual:@"fixture"] &&
             [preferences.port.stringValue isEqual:@"19999"],@"saved values");
-        sampleView(preferences.window.contentView,@"local.png");
+        [preferences.window makeFirstResponder:nil];
+        NSCAssert(preferences.detach.enabled && preferences.images.state && preferences.consent.state,@"local gates");
+        preferences.port.stringValue=@"65536";
+        [preferences.probe performClick:nil];
+        NSCAssert([preferences.diagnosis containsString:@"65535"] && !preferences.check,@"invalid port");
+        [preferences.presets[0] performClick:nil];
+        NSCAssert(preferences.port.integerValue==11434,@"Ollama port");
+        preferences.model.stringValue=@"qwen2.5-vl:7b";
+        [preferences update:nil];
+        sampleView(preferences.body,@"local.png");
+        [preferences.theme performClick:nil];
+        sampleView(preferences.body,@"ceramic.png");
+        [preferences.theme performClick:nil];
+        for (int i=1;i<=3;i++) {
+            [preferences.tabs[i] performClick:nil];
+            NSCAssert(preferences.page==i && preferences.provider.hidden,@"secondary page");
+            sampleView(preferences.body,@[@"",@"safety.png",@"permissions.png",@"keys.png"][i]);
+        }
+        [preferences.tabs[0] performClick:nil];
+        [preferences.images performClick:nil];
+        NSCAssert(!preferences.images.state && !preferences.scope.enabled,@"scope lock");
+        [preferences.images performClick:nil];
+        NSCAssert(preferences.scope.enabled,@"scope unlock");
+        NSCAssert(panel.screen.appOnly && preferences.scope.indexOfSelectedItem==0,@"default private scope");
+        puts("PASS AppKit tabs, themes, local preset and privacy switches");
         [preferences.provider selectItemAtIndex:3];
         [preferences select:nil];
         preferences.model.stringValue=@"fixture-vision";
@@ -73,14 +102,14 @@ __block double started = 0;
         return;
     }
     if (stage==25 && preferences.window.visible) {
-        NSCAssert(!preferences.apiKey.stringValue.length && !preferences.consent.state,@"never restore key or consent into UI");
+        NSCAssert(!preferences.apiKey.stringValue.length && preferences.consent.state && preferences.images.state,@"restore switches without exposing key");
         preferences.consent.state=preferences.images.state=NSControlStateValueOn;
         [preferences.save performClick:nil];
         stage=26;
         return;
     }
     if (stage==26 && !preferences.window.visible) {
-        puts("PASS secure AppKit field, simulated vault write, blank reuse, no key or consent echo");
+        puts("PASS secure AppKit field, simulated vault write, blank reuse, restored consent without key echo");
         panel.send(Full,NULL);
         stage=27;
         return;
@@ -104,14 +133,94 @@ __block double started = 0;
         NSCAssert(decisionPicturesOnly && [panel.mode containsString:@"Realtime"] && !panel.voice.active,
                   @"shared OpenAI vault entry and decision pictures only");
         puts("PASS Realtime shares OpenAI key in simulated vault, separate consent, optional stream disabled");
+        panel.send(Full,NULL);
+        stage=30;
+        return;
+    }
+    if (stage>=30 && stage<42 && stage%2==0 && preferences.window.visible) {
+        NSCAssert(preferences.images.state && preferences.consent.state && preferences.audio.state &&
+                  preferences.only.state && !preferences.apiKey.stringValue.length,@"live gates restored on reopen");
+        NSString *provider = @[@"gemini-live",@"gemini-duplex",@"qwen-live",@"doubao-live",@"minicpm-live",@"minicpm-video"][(stage-30)/2];
+        [preferences.provider selectItemAtIndex:[preferences.ids indexOfObject:provider]];
+        [preferences select:nil];
+        NSCAssert(preferences.trigger.indexOfSelectedItem==1 && preferences.trigger.itemArray[1].enabled,
+            @"direct speech must remain selected on external providers");
+        NSCAssert(preferences.audio.enabled && !preferences.audio.state && !preferences.images.state &&
+                  !preferences.consent.state && !preferences.apiKey.stringValue.length,@"fresh consent");
+        NSCAssert(preferences.model.enabled==[provider isEqual:@"qwen-live"],@"fixed model");
+        sampleView(preferences.body,[provider stringByAppendingString:@".png"]);
+        if (stage==34) preferences.model.stringValue=@"ws-offline";
+        if (stage>=38) {
+            NSCAssert(preferences.apiKey.hidden && preferences.port.enabled,@"local only");
+            preferences.port.stringValue=@"19998";
+        } else if (stage!=32) preferences.apiKey.stringValue=@"dummy-live-test";
+        [preferences.consent performClick:nil];
+        [preferences.images performClick:nil];
+        [preferences.audio performClick:nil];
+        [preferences.save performClick:nil];
+        stage++;
+        return;
+    }
+    if (stage>=31 && stage<42 && stage%2==1 && !preferences.window.visible) {
+        NSCAssert(liveMode(panel.mode) && !panel.voice.active && panel.external,@"paused until listening starts");
+        printf("PASS native settings, simulated key storage, no recording: %s\n",panel.mode.UTF8String);
+        if (stage==31 && NSProcessInfo.processInfo.environment[@"AIRSTEP_TEST_PROFILE_DIR"]) {
+            [test invalidate];
+            puts("PASS saved Gemini Live for isolated relaunch");
+            [panel quit:nil];
+            return;
+        }
+        stage++;
+        panel.send(Full,NULL); return;
+    }
+    if (stage==42 && preferences.window.visible) {
+        NSCAssert(preferences.detach.enabled,@"disconnect available");
+        [preferences.detach performClick:nil];
+        stage=43; return;
+    }
+    if (stage==43 && preferences.window.visible && preferences.unlinked && !preferences.busy) {
+        NSCAssert(!preferences.images.enabled && !preferences.consent.state && !preferences.images.state &&
+            !preferences.scope.enabled && !preferences.detach.enabled && !panel.voice.active,@"disconnect locks capture");
+        sampleView(preferences.body,@"disconnected.png");
+        NSString *port=NSProcessInfo.processInfo.environment[@"AIRSTEP_TEST_PROBE_PORT"];
+        if (port) {
+            preferences.port.stringValue=port;
+            [preferences update:nil];
+            [preferences.probe performClick:nil];
+            stage=44; return;
+        }
+        stage=45;
+    }
+    if (stage==44 && !preferences.check) {
+        NSCAssert([preferences.model.stringValue isEqual:@"fixture-local"] &&
+            [preferences.diagnosis containsString:@"视觉能力待验证"],@"loopback probe");
+        puts("PASS native connection check against synthetic loopback model list");
+        stage=45;
+    }
+    if (stage==45) {
+        puts("PASS disconnect clears provider and locks gates");
         [test invalidate];
         puts("PASS native settings: realtime, Codex sharing gate, local save and reopen");
         [panel quit:nil];
         return;
     }
+    if (stage==50 && preferences.window.visible) {
+        NSCAssert([preferences.service isEqual:@"gemini-live"] &&
+            preferences.images.state && preferences.consent.state && preferences.audio.state &&
+            preferences.only.state && !preferences.apiKey.stringValue.length && !panel.voice.active &&
+            !panel.screen.active && preferences.detach.enabled,@"saved Gemini Live gates and paused capture on restart");
+        sampleView(preferences.body,@"restored.png");
+        [preferences.detach performClick:nil];
+        stage=43;
+        return;
+    }
     if (!stage) {
         if (!panel.idle) return;
         panel.configured = YES;
+        if (NSProcessInfo.processInfo.environment[@"AIRSTEP_TEST_REOPEN"]) {
+            NSCAssert(panel.remembered && !panel.voice.active && !panel.screen.active,@"manual resume required");
+            panel.send(Full,NULL); stage=50; return;
+        }
         NSCAssert(panel.badge.ignoresMouseEvents && panel.bubble.ignoresMouseEvents, @"click through");
         for (int x=-1280; x<0; x+=31) {
             BOOL right;
@@ -131,6 +240,20 @@ __block double started = 0;
         [panel place];
         NSCAssert(!panel.nearTarget,@"return to pointer");
         puts("PASS real AppKit target tracking, simulated left display edge and pointer clearance");
+        working=YES;
+        handoff.kind=5;
+        CGEventRef movement=CGEventCreateMouseEvent(NULL,kCGEventMouseMoved,CGPointMake(30,72),kCGMouseButtonLeft);
+        NSCAssert(movement,@"synthetic pointer event");
+        CGEventSetIntegerValueField(movement,kCGEventSourceUnixProcessID,0);
+        observe(NULL,kCGEventMouseMoved,movement,NULL);
+        [panel handlePointerOrKey:NSEventTypeMouseMoved];
+        NSCAssert(displayPinned() && working && !handoff.cancelled,@"motion must not interrupt pending input");
+        observe(NULL,kCGEventScrollWheel,movement,NULL);
+        NSCAssert(handoff.cancelled,@"manual wheel cancels pending input");
+        CFRelease(movement);
+        invalidateTurn();
+        NSCAssert(!displayPinned(),@"display follows pointer again after completion");
+        puts("PASS synthetic mouse movement ignored by task and input monitors, manual wheel cancels");
         performShortcut(2,YES); performShortcut(2,YES); performShortcut(2,NO);
         NSCAssert(!panel.locked, @"holding stop must not lock");
         performShortcut(2,YES); performShortcut(2,NO);
@@ -150,29 +273,106 @@ __block double started = 0;
         AVAudioPCMBuffer *pcm = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt frameCapacity:1024];
         pcm.frameLength = 1024;
         for (int i=0;i<1024;i++) pcm.floatChannelData[0][i]=.1f;
-        AirPCM *converter = [[AirPCM alloc] initWithFormat:fmt];
+        AirPCM *converter = [[AirPCM alloc] initWithFormat:fmt rate:24000];
         NSData *converted = [converter convert:pcm];
         NSCAssert(converted.length>800 && converted.length<=1024,@"24 kHz mono conversion");
         printf("PASS synthetic 48 kHz -> 24 kHz PCM16 %lu bytes\n",(unsigned long)converted.length);
+        converter = [[AirPCM alloc] initWithFormat:fmt rate:16000];
+        converted = [converter convert:pcm];
+        NSCAssert(converted.length>500 && converted.length<=684,@"16 kHz mono conversion");
+        puts("PASS synthetic 48 kHz -> 16 kHz PCM16");
         observeLevel(meter,pcm,mach_absolute_time());
         NSCAssert(panel.voice.hearing, @"signal");
+        NSCAssert(endpointDelay(-1)==.42 && endpointDelay(.8)==.42 &&
+                  endpointDelay(0)==.42 && endpointDelay(.30)==.20 &&
+                  fabs(endpointDelay(.12)-.30)<.001,@"quiet time and transcript timers overlap");
+        puts("PASS silence overlap, minimum transcript wait and missing meter fallback");
+        BOOL originalTheme=ceramic;
+        for (int theme=0;theme<2;theme++) {
+            ceramic=theme==1;
+            for (int i=0;i<4;i++) {
+                panel.companion.listening=i!=0;
+                panel.companion.waiting=i==3;
+                panel.companion.hearing=i==2;
+                panel.companion.beat=i==2?.8:0;
+                panel.companion.needsDisplay=YES;
+                [panel.companion displayIfNeeded];
+                sampleView(panel.companion,[NSString stringWithFormat:@"cursor-%d-%d.png",theme,i]);
+            }
+        }
+        ceramic=originalTheme;
+        panel.companion.waiting=NO;
         panel.companion.listening = panel.companion.hearing = YES;
         sampleView(panel.companion,@"sound.png");
-        [panel stopTask:nil];
+        NSString *mode=panel.mode;
+        panel.mode=@"Computer Use";
+        panel.heard=@"打开浏览器，搜索太空新闻";
+        refreshBar(YES);
+        for (int i=0;i<48;i++) {
+            atomic_store(&meter->strength,(unsigned)(fabs(sin(i*.28)*cos(i*.16))*100));
+            tickInstruments();
+        }
+        sampleView(panel.bar.contentView,@"airbar.png");
+        panel.voice.active=YES;
+        panel.mode=@"Computer Use · Gemini Live · 外部";
+        panel.external=YES;
+        panel.handled=NO;
+        [panel.screen missingAccess];
+        [panel recognize:@"打开浏览器" stage:Final];
+        NSCAssert(panel.screen.needsPermission && !panel.screen.frame && !working &&
+            !streaming && [panel.message.stringValue containsString:@"屏幕与系统音频录制"],
+            @"no screen must block even an authenticated Live model");
+        refreshBar(YES);
+        sampleView(panel.bar.contentView,@"no-screen.png");
+        [panel.screen stop];
+        NSCAssert(!panel.screen.needsPermission && !panel.screen.problem,@"stop cancels recheck");
+        panel.mode=mode;
+        panel.external=[mode containsString:@"外部"] || [mode containsString:@"本机网关"];
+        puts("PASS missing capture grant blocks Live media and actions, stop cancels recovery");
+        NSCAssert(panel.bar.visible && !panel.bar.ignoresMouseEvents,@"Airbar keys");
+        [(NSButton *)panel.bar.contentView.subviews.firstObject performClick:nil];
+        NSCAssert(!panel.bar.visible,@"Airbar stop");
+        panel.mode=mode;
+        working=panel.voice.active=panel.guide=YES;
+        air_perform("open 7");
+        NSCAssert(!working && !simulatedOpenCount,@"guide cannot open");
+        air_input(1,1);
+        NSCAssert(!handoff.kind,@"guide cannot arm input");
+        panel.guide=NO;
+        puts("PASS synthetic meter, Airbar stop and guide-only dispatch");
         NSCAssert(!panel.voice.hearing, @"pause");
         NSCAssert(permittedTitle(@"搜索") && !permittedTitle(@"删除") && !permittedTitle(@"提交"), @"button gate");
+        NSMutableArray *fields=[@[@"win",@"AXTextField",@YES,NSNull.null,NSNull.null,@"Address bar",@""] mutableCopy];
+        NSCAssert(locationField(fields,@"win") && !locationField(fields,@"other"),@"location window");
+        fields[3]=@"AXSecureTextField";
+        NSCAssert(!locationField(fields,@"win"),@"reject password field");
+        fields[3]=NSNull.null;
+        fields[5]=NSNull.null;
+        NSCAssert(!locationField(fields,@"win") && !locationField(nil,@"win"),@"no known address label");
+        NSCAssert(wholeAddress(@"",CFRangeMake(0,0)) &&
+            wholeAddress(@"abc",CFRangeMake(0,3)) && !wholeAddress(@"abc",CFRangeMake(1,2)) &&
+            !wholeAddress(nil,CFRangeMake(0,0)),@"no unselected address overwrite");
+        working=panel.voice.active=YES;
+        simulatedFile=fixtureFile(10);
+        air_perform("trash ");
+        [(NSButton *)panel.guard.contentView.subviews.firstObject performClick:nil];
+        NSCAssert(!working && !panel.trash && !simulatedTrashCount && !panel.guard.visible,@"cancel review");
         for (int n=0;n<4;n++) {
             simulatedFile = fixtureFile(10);
             panel.voice.active = working = YES;
+            panel.shortGuard=n==1;
             air_perform("trash ");
             NSCAssert(panel.trash, @"must review deletion");
-            sampleView(panel.message,@"confirm.png");
+            NSCAssert(panel.guard.visible && !panel.guard.ignoresMouseEvents,@"Step Guard");
+            if (n==1) sampleView(panel.guard.contentView,@"confirm.png");
             [panel recognize:@"确认" stage:Final];
             NSCAssert(panel.trash && simulatedTrashCount==0, @"no voice confirmation");
             if (n==0) [panel recognize:@"停止" stage:Partial];
             if (n==1) simulatedFile = fixtureFile(11);
             if (n==2) panel.trashExpiry = 0;
-            [panel approve:nil]; [panel approve:nil];
+            if (panel.trash) [(NSButton *)panel.guard.contentView.subviews.lastObject performClick:nil];
+            [panel approve:nil];
+            NSCAssert(!panel.guard.visible,@"guard closes");
             NSCAssert(!panel.trash && simulatedTrashCount==(n==3), @"delete gate failed");
         }
         puts("PASS simulated audio, stop, lock, late transcript, trash review, expiry, changed file, single use");
@@ -192,7 +392,52 @@ __block double started = 0;
         memset(motion.mutableBytes,50,10);
         NSCAssert(different(base,motion) && !patchChanged(base,motion,CGRectMake(30,10,30,20)),@"background animation");
         NSCAssert(patchChanged(base,motion,CGRectMake(0,0,15,3)),@"local change");
+        fixtureFrame(1);
+        working=YES;
+        baseline=panel.screen.last;
+        turnDisplay=panel.screen.display;
+        actionAt=uptime();
+        afterStamp=panel.screen.newest;
+        feedbackDeadline=actionAt+4;
+        panel.screen.frameChanged=^{ checkFeedback(); };
+        panel.screen.last=motion;
+        checkFeedback();
+        NSCAssert(!candidate,@"pre-input frame must not enter verification");
+        fixtureFrame(3);
+        NSCAssert(candidate && settleAt>uptime(),@"new frame must wait for stability");
+        fixtureFrame(1);
+        NSCAssert(!candidate,@"reverted frame cannot verify");
+        fixtureFrame(9);
+        NSCAssert(candidate,@"subsequent change must be observed");
+        invalidateTurn();
+        NSCAssert(!panel.screen.frameChanged && !candidate && !feedbackWake,@"cancel invalidates timer and callback");
+        puts("PASS frame-driven feedback rejects stale frames, reverts and cancellation");
         puts("PASS stale partial rejected and correction after early dispatch stops the task");
+        fixtureFrame(1);
+        panel.voice.active=working=speechFinal=panel.discard=YES;
+        panel.handled=NO;
+        turnDisplay=panel.screen.display;
+        panel.triggerMode=0;
+        [panel recognize:@"未唤醒的语音" stage:Final];
+        NSCAssert(!followup,@"ignore ambient speech");
+        panel.external=YES;
+        panel.triggerMode=1;
+        [panel recognize:@"搜索太空新闻" stage:Final];
+        NSCAssert(followup.length,@"explicit follow-up");
+        air_render("Computer Use · 外部","模型判断 · 测试完成",true,false);
+        checkFollowup();
+        NSCAssert(waitingForFrame && !working && !panel.screen.frame,@"no stale follow-up");
+        fixtureFrame(3);
+        checkFollowup();
+        NSCAssert(working && !waitingForFrame && [spoken isEqual:@"搜索太空新闻"],@"wait for new frame");
+        invalidateTurn();
+        followup=@"助手，测试";
+        waitingForFrame=YES;
+        invalidateTurn();
+        NSCAssert(!waitingForFrame && !followup,@"stop invalidates queued speech");
+        panel.mode=mode;
+        panel.external=[mode containsString:@"外部"] || [mode containsString:@"本机网关"];
+        puts("PASS direct external follow-up, optional wake mode, fresh frame and cancellation");
         panel.voice.active = YES;
         if (![panel.mode hasPrefix:@"Computer Use"]) {
             for (NSString *text in @[@"打开浏览器",@"打开下载目录",@"向下滚动",@"输入你好",@"删除文件"]) {
@@ -211,6 +456,10 @@ __block double started = 0;
             [test invalidate]; [panel quit:nil]; return;
         }
         stage=1;
+    }
+    if (stage>=2 && stage<=5 && working) {
+        [panel handlePointerOrKey:NSEventTypeMouseMoved];
+        NSCAssert(working,@"pointer travel during the multistep task");
     }
     if (stage==1) {
         fixtureFrame(1);
@@ -237,7 +486,7 @@ __block double started = 0;
             puts("PASS partial -> model -> first navigation before final -> extended final");
         }
         if (trials==2) {
-            [panel takeOver];
+            [panel handlePointerOrKey:NSEventTypeLeftMouseDown];
             NSCAssert(heldGoal && !working,@"takeover must stop");
             fixtureFrame(3);
             [panel continueTask:nil];

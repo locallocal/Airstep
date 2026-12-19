@@ -1,3 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
-  <path fill="#16b29c" d="M1 21 11.7 2 16 9.6 9.5 21Z M12.5 21 17.5 12.3 22.5 21Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="carbon" x1="0" y1="1" x2=".3" y2="0">
+      <stop stop-color="#111318"/><stop offset="1" stop-color="#272b33"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#ff542e"/><stop offset="1" stop-color="#ff542e" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="96" y="96" width="832" height="832" rx="191" fill="url(#carbon)" stroke="#555963" stroke-width="5"/>
+  <path d="M358 795V685H490V553H622V398H756V795Z" fill="#484d58" stroke="#40444e" stroke-width="24" stroke-linejoin="round"/>
+  <g fill="#f2f4f8">
+    <rect x="215" y="647" width="162" height="162" rx="30"/>
+    <rect x="357" y="505" width="162" height="162" rx="30"/>
+    <rect x="499" y="363" width="162" height="162" rx="30"/>
+    <rect x="320" y="604" width="100" height="100" rx="18"/>
+    <rect x="462" y="462" width="100" height="100" rx="18"/>
+  </g>
+  <circle cx="747.5" cy="276.5" r="151" fill="url(#glow)"/>
+  <circle cx="747.5" cy="276.5" r="72.5" fill="#ff542e"/>
 </svg>
