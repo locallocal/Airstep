@@ -302,7 +302,7 @@ unsafe fn build_settings()->bool {
         (8,"EDIT","",145,193,353,28,0x8100a0),
         (16,"STATIC","保存在 Windows 凭据管理器。留空复用，填写新值可替换。",24,233,474,40,0),
         (14,"STATIC","使用 Windows 默认听写语言。Codex 无需 API Key。",24,282,474,36,0),
-        (4,"BUTTON","允许外部服务接收语音转写和全屏画面，可能计费",24,324,474,30,0x10003),
+        (4,"BUTTON","允许直接外发语音转写和全屏画面，无需唤醒，可能计费",24,324,474,30,0x10003),
         (5,"STATIC","",24,366,474,56,0),
         (7,"BUTTON","取消",292,435,98,34,0x10000),
         (6,"BUTTON","保存",400,435,98,34,0x10001),
@@ -320,16 +320,20 @@ pub fn settings(kind:&str,value:&str) {
     unsafe {
         if kind=="settings" {
             let f:Vec<_>=value.split('|').collect();
-            if f.len()!=6 || (SETTINGS.is_null() && !build_settings()) {return;}
+            if !matches!(f.len(),6|10) || (SETTINGS.is_null() && !build_settings()) {return;}
             VERSION=f[0].parse().unwrap_or(0);
             SendMessageW(field(1),0x14e,state::SERVICES.iter().position(|s|s.0==f[1]).unwrap_or(0),0);
             select_service();
+            if f.len()==10 && f[6]=="1" && f[7]=="1" {
+                SendMessageW(field(4),0xf1,1,0);
+            }
             for i in [2,3] {SetWindowTextW(field(i),wide(f[i as usize]).as_ptr());}
-            SetWindowTextW(field(5),wide("共享授权仅本次有效。保存后按 Ctrl+R 恢复监听。").as_ptr());
+            SetWindowTextW(field(5),wide("应用后记住共享选择。保存后按 Ctrl+R 恢复监听。").as_ptr());
             EnableWindow(field(6),1);
             ShowWindow(SETTINGS,5);
             SetForegroundWindow(SETTINGS);
-        } else if !SETTINGS.is_null() {
+        } else if matches!(kind,"saved"|"invalid") && !SETTINGS.is_null() {
+            if value.starts_with("服务地址或工作空间已变化") { SendMessageW(field(4),0xf1,0,0); }
             if kind=="saved" {hide_settings();}
             else {EnableWindow(field(6),1); SetWindowTextW(field(5),wide(value).as_ptr());}
         }

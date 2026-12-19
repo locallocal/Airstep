@@ -1,6 +1,6 @@
 // The native client never interprets a task. Only stop/lock and transport
 // transitions are local. A single outstanding observation owns each reply.
-use crate::vault;
+use crate::{profile::{Preferences, Profile}, vault};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,8 @@ pub struct State {
     pub external: bool,
     pub standalone: bool,
     profile: u64,
+    pub prefs: Preferences,
+    save_failed: bool,
     pub form: Option<(String, String)>,
     pub step: Option<String>,
     pending: Option<vault::Request>,
@@ -37,7 +39,7 @@ pub fn stop_phrase(text: &str) -> bool {
 impl State {
     pub fn new() -> Self {
         Self { phase: Phase::Starting, message:"正在连接本机助手…".into(),
-            standalone:false, pending:None, reading:None, form:None, profile:0, step:None, mode:"启动中", external:false, id:0, deadline:None, escape:None }
+            standalone:false, prefs:Preferences::default(), save_failed:false, pending:None, reading:None, form:None, profile:0, step:None, mode:"启动中", external:false, id:0, deadline:None, escape:None }
     }
 
     fn reset(&mut self) {
@@ -50,8 +52,19 @@ impl State {
 
     pub fn offline(&mut self) {
         self.reset();
+        self.prefs.cancel();
+        self.form=None;
         self.phase = Phase::Offline;
         self.message = "本机服务已断开。请退出并重新启动。".into();
+    }
+
+    fn startup(&mut self) {
+        if let Some(saved)=&self.prefs.saved {
+            self.form=Some(("available".into(),saved.display(self.profile)));
+        }
+        self.message=if self.prefs.unreadable { "配置无法读取 · 请重新核对设置".into() }
+            else if self.prefs.needs_restore { "已记住配置 · 请手动恢复监听".into() }
+            else { format!("{} · 已暂停监听",self.message) };
     }
 
     pub fn receive(&mut self, line:&str, _now:Instant) {
@@ -64,6 +77,7 @@ impl State {
                 self.reset();
                 self.mode = "未连接视觉模型";
                 self.message = "请在“模型与服务”连接支持图片的模型。".into();
+                self.startup();
             }
             Some("service" | "ready") => {
                 let Some((version,text))=text.split_once(':') else { return self.offline(); };
@@ -84,27 +98,52 @@ impl State {
                 };
                 self.reset();
                 self.message = format!("服务设置 · {provider} · {}", self.mode);
+                if kind==Some("ready") { self.startup(); }
             }
             Some("prepared") if self.phase==Phase::Idle => {
                 let Some(req)=self.pending.take() else {return};
                 let Some((form,scope))=text.rsplit_once('|') else {return self.offline()};
                 if form!=req.form {return self.offline();}
+                let Some(profile)=self.prefs.pending.as_mut() else {return};
+                let same_scoped_service=self.prefs.saved.as_ref().is_some_and(|saved|
+                    !saved.scope.is_empty() && saved.fields.split('|').next()==profile.fields.split('|').next()
+                    && saved.scope!=scope);
+                if same_scoped_service || (self.prefs.restoring && profile.scope!=scope) {
+                    // Do not re-use prefilled grants for a different destination, even on Apply.
+                    self.prefs.saved=None;
+                    self.prefs.needs_restore=false;
+                    self.save_failed=true;
+                    self.invalid("服务地址或工作空间已变化，请重新确认共享。");
+                    return;
+                }
+                profile.scope=scope.into();
                 match req.start(scope) {
                     Ok(rx)=>self.reading=Some(rx),
                     Err(e)=>self.invalid(e),
                 }
             }
-            Some(kind @ ("settings" | "invalid" | "saved")) if self.phase==Phase::Idle => {
-                self.pending=None;
-                self.reading=None;
-                self.form = Some((kind.to_owned(), text.to_owned()));
-                self.message = match kind {
-                    "saved" => "服务设置已保存 · 请恢复监听",
-                    "invalid" => text,
-                    _ => "设置中 · 已暂停监听",
-                }.into();
+            Some("settings") if self.phase==Phase::Idle => {
+                let value=self.prefs.saved.as_ref().map(|p|p.display(self.profile))
+                    .unwrap_or_else(||text.to_owned());
+                self.form=Some(("settings".into(),value));
+                self.message="设置中 · 已暂停监听".into();
+            }
+            Some("invalid") if self.phase==Phase::Idle => self.invalid(text),
+            Some("saved") if self.phase==Phase::Idle && self.prefs.pending.is_some() => {
+                match self.prefs.accept() {
+                    Ok(resumed)=>{
+                        self.save_failed=false;
+                        self.form=Some((if resumed {"resumed"} else {"saved"}.into(),text.into()));
+                        self.message=if resumed {"已恢复服务配置"} else {"服务设置已保存 · 请恢复监听"}.into();
+                    }
+                    Err(_)=>{
+                        self.save_failed=true;
+                        self.invalid("未能写入本机配置，已暂停。请检查磁盘空间与配置目录后重新应用。");
+                    }
+                }
             }
             Some("stopped") => {
+                self.cancel_settings();
                 self.reset();
                 self.message = "已停止。".into();
             }
@@ -122,7 +161,15 @@ impl State {
         }
     }
 
+    fn cancel_settings(&mut self) {
+        self.prefs.cancel();
+        self.pending=None;
+        self.reading=None;
+        self.form=None;
+    }
+
     fn invalid(&mut self, reason:&str) {
+        self.cancel_settings();
         self.form=Some(("invalid".into(),reason.into()));
         self.message=reason.into();
     }
@@ -151,6 +198,10 @@ impl State {
     pub fn event(&mut self,event:Event,now:Instant) -> Option<String> {
         use Event::*;
         use Phase::*;
+        if matches!(event,Stop|Abort|Collapse|Escape|Quit) ||
+            (matches!(event,Full) && self.prefs.pending.is_some()) {
+            self.cancel_settings();
+        }
         if matches!(event,Quit) { return Some("quit".into()); }
         if matches!(self.phase,Starting|Offline) { return None; }
         match event {
@@ -186,7 +237,7 @@ impl State {
                 self.message="正在更新指令…".into();
                 Some(format!("revise\t{}",self.id))
             }
-            Ask(text) if matches!(self.phase,Idle|Running) => {
+            Ask(text) if matches!(self.phase,Idle|Running) && !self.save_failed && !self.prefs.needs_restore => {
                 if stop_phrase(&text) { return self.event(Stop,now); }
                 if !self.mode.starts_with("Computer Use") || self.standalone {
                     self.message="需要视觉模型 · 请检查 Python 和模型与服务设置。".into();
@@ -208,27 +259,49 @@ impl State {
                 None
             }
             Full if self.phase==Idle => Some("settings".into()),
-            Configure(value,key) if self.phase==Idle && !self.standalone => {
-                let fields: Vec<_>=value.split('|').collect();
-                if value.len()>500 || value.chars().any(char::is_control) || fields.len()!=9 ||
-                    fields[0].parse::<u64>().ok()!=Some(self.profile) {
-                    self.invalid("请检查设置或重新打开设置窗口。");
-                } else if !key.is_empty() && !vault::valid(&key) {
-                    self.invalid(vault::INVALID);
-                } else if self.pending.is_some() || self.reading.is_some() {
+            Resume if self.phase==Idle && self.prefs.pending.is_none() => {
+                if self.save_failed || self.prefs.unreadable {
+                    self.message="请先重新核对并应用配置。".into();
                     return None;
-                } else if matches!(fields[1],"local"|"codex"|"minicpm-live"|"minicpm-video") {
-                    if key.is_empty() { return Some(format!("configure\t{value}")); }
-                    self.invalid("所选服务不接收 API Key。");
-                } else {
-                    let request=format!("prepare\t{value}");
-                    self.pending=Some(vault::Request{form:value,key});
-                    self.message="正在检查设置和系统密钥库…".into();
-                    return Some(request);
                 }
+                if self.prefs.needs_restore {
+                    let saved=self.prefs.saved.as_ref()?.clone();
+                    let line=self.event(Configure(saved.display(self.profile),String::new()),now)?;
+                    self.prefs.pending=Some(saved);
+                    self.prefs.restoring=true;
+                    return Some(line);
+                }
+                self.form=Some(("listen".into(),String::new()));
                 None
             }
-            Media(data) if matches!(self.phase,Idle|Running|Asking) &&
+            Configure(value,key) if self.phase==Idle && !self.standalone && self.prefs.pending.is_none() => {
+                let Some((version,profile))=value.split_once('|').and_then(|(v,f)|Some((v,Profile::parse(f)?))) else {
+                    self.invalid("请检查设置或重新打开设置窗口。");
+                    return None;
+                };
+                let value=format!("{version}|{}",profile.fields);
+                if value.len()>500 || version.parse::<u64>().ok()!=Some(self.profile) {
+                    self.invalid("请检查设置或重新打开设置窗口。");
+                    return None;
+                }
+                if !key.is_empty() && !vault::valid(&key) {
+                    self.invalid(vault::INVALID);
+                    return None;
+                }
+                let provider=profile.fields.split('|').next()?;
+                let direct=matches!(provider,"local"|"codex"|"minicpm-live"|"minicpm-video");
+                if direct && !key.is_empty() {
+                    self.invalid("所选服务不接收 API Key。");
+                    return None;
+                }
+                self.prefs.pending=Some(profile);
+                if direct { return Some(format!("configure\t{value}")); }
+                let request=format!("prepare\t{value}");
+                self.pending=Some(vault::Request{form:value,key});
+                self.message="正在检查设置和系统密钥库…".into();
+                Some(request)
+            }
+            Media(data) if !self.save_failed && !self.prefs.needs_restore && matches!(self.phase,Idle|Running|Asking) &&
                 (self.mode.contains("Realtime") || self.mode.contains("Gemini Live") || (self.external && data=="warm")) && data.len()<=2_010_000 &&
                 !data.chars().any(char::is_control) => Some(format!("media\t{}\t{data}",self.profile)),
             _=>None,

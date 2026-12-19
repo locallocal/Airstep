@@ -25,7 +25,8 @@ static void drawBar(NSRect r) {
     }
     NSString *text=panel.trash?@"等待确认":panel.heard.length?panel.heard:working?@"正在执行":
         panel.voice.engine.isRunning?@"正在聆听":@"正在识别";
-    labelAt(text,212,44,205,uiFont(12),ink());
+    NSString *problem=panel.screen.problem ?: panel.liveError;
+    labelAt(problem ?: text,212,44,205,uiFont(12),problem?amber():ink());
     BOOL configured=[panel.mode hasPrefix:@"Computer Use"];
     BOOL gateway=[panel.mode containsString:@"本机网关"];
     NSColor *lamp= !configured ? muted() : panel.external ? amber():lime();
@@ -35,7 +36,8 @@ static void drawBar(NSRect r) {
             463,19,82,technical(12),ink());
     NSString *status=panel.trash?@"REVIEW":working ? [NSString stringWithFormat:@"STEP %02lu",completedSteps.count+1]:
         streaming?@"STREAMING":!panel.voice.engine.isRunning && panel.voice.task?@"PROCESSING":@"LISTENING";
-    labelAt(status,449,37,95,technical(11),panel.trash?amber():lamp);
+    if (problem) status=panel.screen.problem?@"NO SCREEN":[problem hasPrefix:@"输入暂停"]?@"NO INPUT":@"LIVE ERROR";
+    labelAt(status,449,37,95,technical(11),panel.trash || problem?amber():lamp);
     legend(@"ESC×2",NSMakeRect(562,5,61,19),technical(10),signalRed(),NSTextAlignmentCenter);
 }
 static void drawGuard(NSRect r) {

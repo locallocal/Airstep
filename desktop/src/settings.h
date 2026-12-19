@@ -8,10 +8,10 @@
 @property(strong) NSSecureTextField *apiKey;
 @property(strong) InstrumentKey *consent,*images,*audio,*save,*only,*listen,*detach,*probe,*theme;
 @property(strong) InstrumentKey *guide,*compact,*discard,*permissions;
-@property(copy) NSArray<InstrumentKey *> *tabs,*presets,*routes;
+@property(copy) NSArray<InstrumentKey *> *tabs,*presets,*routes,*accessKeys;
 @property(copy) NSArray<NSControl *> *frozen;
 @property(copy) NSArray<NSString *> *ids;
-@property(copy) NSString *version,*diagnosis,*pendingLanguage;
+@property(copy) NSString *version,*diagnosis,*pendingLanguage,*selectedService;
 @property(strong) NSURLSession *session;
 @property(strong) NSURLSessionDataTask *check;
 @property NSInteger page;
@@ -19,6 +19,22 @@
 @property NSUInteger revision;
 @end
 static AirSettings *preferences;
+
+// Ordered like Profile.options in Rust. Restoring options must never start capture.
+static void restoreOptions(NSArray<NSString *> *parts) {
+    if (parts.count!=10 || parts[9].length!=7) return;
+    NSString *flags=parts[9];
+    panel.triggerMode=[flags characterAtIndex:0]-'0';
+    panel.screen.appOnly=[flags characterAtIndex:1]=='0';
+    panel.shortGuard=[flags characterAtIndex:2]=='1';
+    panel.compact=[flags characterAtIndex:3]=='1';
+    panel.guide=[flags characterAtIndex:4]=='1';
+    panel.discard=[flags characterAtIndex:5]=='1';
+    decisionPicturesOnly=[flags characterAtIndex:6]=='1';
+    if (![panel.mode hasPrefix:@"Computer Use"] && (![parts[1] isEqual:@"local"] || parts[2].length))
+        panel.remembered=[NSString stringWithFormat:@"已保存 · %@ · 等待恢复监听",parts[1]];
+    [panel indicator];
+}
 
 static void moduleTitle(CGFloat x,CGFloat y,NSString *code,NSString *title) {
     labelAt(code,x,y,108,technical(11),signalRed());
@@ -129,9 +145,9 @@ static void refreshViews(NSView *view) {
     for (int i=0;i<33;i++) box(NSMakeRect(586+i*6,349-(i/3),4,5+(i/3)),1,edge(),nil);
     labelAt(@"暂停",799,332,42,uiFont(11),muted());
     NSString *note=self.trigger.indexOfSelectedItem==0 ? @"以“助手”或“Airstep”开头说出指令。" :
-        self.trigger.indexOfSelectedItem==1 ? @"本机模式下可直接说出指令。" : @"按住 ⌃⌥ 空格说话，松开发出指令。";
+        self.trigger.indexOfSelectedItem==1 ? @"直接说指令，旁人说话也可能外发或触发操作。" : @"按住 ⌃⌥ 空格说话，松开发出指令。";
     labelAt(note,538,372,314,[NSFont systemFontOfSize:12],muted());
-    labelAt(live?@"原声包含唤醒前最多 0.6 秒的音频。":@"设备端识别 · 不发送麦克风原声",538,396,316,[NSFont systemFontOfSize:12],live?amber():muted());
+    labelAt(live?@"原声含识别前最多 0.6 秒的音频。":@"设备端识别 · 不发送麦克风原声",538,396,316,[NSFont systemFontOfSize:12],live?amber():muted());
     metal(NSMakeRect(20,442,848,149),12);
     moduleTitle(40,457,@"MODULE C",@"数据流向与安全闸门");
     NSString *status=self.unlinked ? @"请先选择模型服务" : self.ready ? (loop ? @"本机回环" : @"已允许外发 · 可能计费") : @"请确认共享范围";
@@ -142,7 +158,7 @@ static void refreshViews(NSView *view) {
         glyph(@[@"text.bubble",@"rectangle.on.rectangle",@"shield.lefthalf.filled"][i],NSMakeRect(x+14,503,17,17),muted());
         labelAt(@[@"语音转写",@"视觉画面",live ? @"麦克风原声":@"任务后清屏"][i],x+40,501,154,uiFont(14),ink());
     }
-    labelAt(loop?@"发送给本机模型服务":@"仅发送唤醒后的指令",52,538,234,[NSFont systemFontOfSize:12],muted());
+    labelAt(self.trigger.indexOfSelectedItem==0?@"仅发送唤醒后的指令":self.trigger.indexOfSelectedItem==2?@"按住期间识别语音":@"监听中可直接发送语音转写",52,538,234,[NSFont systemFontOfSize:12],muted());
     if (!live) labelAt(@"完成后清除本机画面缓存",602,538,228,[NSFont systemFontOfSize:12],muted());
 }
 - (void)paintPage {
@@ -152,19 +168,19 @@ static void refreshViews(NSView *view) {
     NSArray *names,*details,*values=nil;
     if (self.page==1) {
         names=@[@"引导模式",@"精简悬浮标识",@"删除确认时限",@"本机清屏"];
-        details=@[@"仅给出下一步提示或标记可见按钮，不执行模型动作。",@"隐藏顶部 Airbar，保留跟随鼠标的阶梯标识。",@"只有选中的访达文件可移到废纸篓，倒计时结束自动取消。",@"任务结束时清除当前截图，不影响模型服务自己的数据政策。"];
+        details=@[@"仅给出下一步提示或标记可见按钮，不执行模型动作。",@"隐藏顶部 Airbar，保留跟随鼠标的小表情。",@"只有选中的访达文件可移到废纸篓，倒计时结束自动取消。",@"任务结束时清除当前截图，不影响模型服务自己的数据政策。"];
     } else if (self.page==2) {
-        names=@[@"麦克风",@"语音识别",@"屏幕录制",@"辅助功能"];
-        details=@[@"接收语音指令。设置期间暂停监听。",@"在本机将语音转换为文字。",@"仅捕获选择的画面范围。",@"定位按钮、检查焦点并执行受限输入。"];
+        names=@[@"麦克风",@"语音识别",@"屏幕录制",@"辅助功能",@"输入监控"];
+        details=@[@"接收语音指令。设置期间暂停监听。",@"在本机将语音转换为文字。",@"缺少画面时只会转写，不会发送命令或操作桌面。",@"定位按钮、检查焦点并执行受限输入。",@"检测键鼠接管与紧急停止。执行键鼠操作前必须可用。"];
         values=@[@([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]==AVAuthorizationStatusAuthorized),
                  @(SFSpeechRecognizer.authorizationStatus==SFSpeechRecognizerAuthorizationStatusAuthorized),
-                 @(CGPreflightScreenCaptureAccess()),@(AXIsProcessTrusted())];
+                 @(CGPreflightScreenCaptureAccess()),@(AXIsProcessTrusted()),@(CGPreflightListenEventAccess())];
     } else {
         names=@[@"监听切换",@"停止任务",@"紧急锁定",@"确认移到废纸篓"];
         details=@[@"按住模式下，松开后结束本次听写。",@"立即取消任务并暂停监听。",@"一秒内连按两次。全局 Esc 需要系统允许监听键盘事件。",@"仅在倒计时内有效，需再次核对同一文件。"];
     }
-    for (int i=0;i<4;i++) {
-        CGFloat y=240+78*i;
+    for (NSUInteger i=0;i<names.count;i++) {
+        CGFloat y=240+(self.page==2?66:78)*i;
         lineAt(44,y,844,y,edge(),1);
         labelAt(names[i],46,y+13,310,uiFont(15),ink());
         labelAt(details[i],46,y+39,580,[NSFont systemFontOfSize:13],muted());
@@ -270,7 +286,7 @@ static void refreshViews(NSView *view) {
     }
     self.presets=presets;
     self.language=[self menu:@[@"普通话 · 设备端识别",@"English (US) · On device"] at:NSMakeRect(620,225,228,36) name:@"听写语言"];
-    self.trigger=[self menu:@[@"唤醒词",@"实时听写",@"按住说话"] at:NSMakeRect(620,270,228,36) name:@"触发方式"];
+    self.trigger=[self menu:@[@"唤醒词",@"直接说话 · 无需唤醒",@"按住说话"] at:NSMakeRect(620,270,228,36) name:@"触发方式"];
     self.scope=[self menu:@[@"仅聚焦应用",@"鼠标所在显示器全屏"] at:NSMakeRect(324,533,240,32) name:@"画面共享范围"];
     self.consent=[self toggle:@"允许传输语音转写" x:245 y:498];
     self.images=[self toggle:@"允许传输视觉画面" x:520 y:498];
@@ -282,6 +298,15 @@ static void refreshViews(NSView *view) {
     self.guardTime=[self menu:@[@"15 秒",@"3 秒"] at:NSMakeRect(708,417,134,34) name:@"删除确认时限"];
     self.permissions=instrument(self.body,NSMakeRect(641,192,202,35),@"打开系统隐私设置",KeyFace,self,@selector(openPrivacy:));
     self.permissions.symbol=@"arrow.up.right.square";
+    NSMutableArray *accessKeys=NSMutableArray.array;
+    for (NSInteger i=2;i<=4;i++) {
+        InstrumentKey *b=instrument(self.body,NSMakeRect(604,255+i*66,122,34),
+            @"前往授权",KeyFace,self,@selector(requestAccess:));
+        b.tag=i;
+        [b setAccessibilityLabel:@[@"允许屏幕录制",@"允许辅助功能",@"允许输入监控"][i-2]];
+        [accessKeys addObject:b];
+    }
+    self.accessKeys=accessKeys;
     self.listen=instrument(self.body,NSMakeRect(24,619,219,32),@"应用后恢复监听",SwitchFace,self,@selector(update:));
     self.status=[NSTextField wrappingLabelWithString:@""];
     self.status.frame=NSMakeRect(237,625,331,36);
@@ -303,6 +328,32 @@ static void refreshViews(NSView *view) {
         edit.submenu = menu;
         NSApp.mainMenu = bar;
     }
+}
+- (void)requestAccess:(InstrumentKey *)sender {
+#if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
+    if (self.page!=2 || self.busy || !self.window.visible) return;
+    NSString *pane;
+    switch (sender.tag) {
+        case 2:
+            pane=@"ScreenCapture";
+            if (!CGPreflightScreenCaptureAccess()) CGRequestScreenCaptureAccess();
+            break;
+        case 3:
+            pane=@"Accessibility";
+            if (!AXIsProcessTrusted())
+                AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge id)kAXTrustedCheckOptionPrompt:@YES});
+            break;
+        case 4:
+            pane=@"ListenEvent";
+            if (!CGPreflightListenEventAccess()) CGRequestListenEventAccess();
+            break;
+        default: return;
+    }
+    NSString *url=[@"x-apple.systempreferences:com.apple.preference.security?Privacy_" stringByAppendingString:pane];
+    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:url]];
+    self.status.stringValue=@"请选择 /Applications/Airstep.app，按系统提示重启。";
+    self.body.needsDisplay=YES;
+#endif
 }
 - (void)openPrivacy:(id)sender {
     [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy"]];
@@ -350,6 +401,7 @@ static void refreshViews(NSView *view) {
     self.discard.hidden=self.page!=1 && (!main || live);
     self.discard.frame=NSMakeRect(self.page==1 ? 797:795,498,42,26);
     self.permissions.hidden=self.page!=2;
+    for (InstrumentKey *b in self.accessKeys) b.hidden=self.page!=2;
     BOOL wasUnlinked=self.unlinked;
     self.unlinked=local && !self.model.stringValue.length && !self.port.stringValue.length;
     if (self.unlinked || (local && wasUnlinked))
@@ -358,23 +410,21 @@ static void refreshViews(NSView *view) {
     self.audio.enabled=live;
     self.scope.enabled=!self.unlinked && self.images.state;
     self.only.enabled=self.audio.state;
-    self.detach.enabled=!self.busy && !self.disconnecting && [panel.mode hasPrefix:@"Computer Use"];
+    self.detach.enabled=!self.busy && !self.disconnecting && (panel.remembered.length || [panel.mode hasPrefix:@"Computer Use"]);
     self.detach.title=self.detach.enabled?@"切断连接":@"未连接";
     self.detach.accessibilityLabel=self.detach.title;
     self.save.enabled=!self.busy && self.service.length;
     self.listen.enabled=!panel.noMic && !self.unlinked && !panel.locked;
 
-    self.trigger.itemArray[1].enabled=local;
-    self.trigger.itemArray[2].enabled=local && pushKey!=NULL;
-    if ((!local && self.trigger.indexOfSelectedItem==1) || ((!local || !pushKey) && self.trigger.indexOfSelectedItem==2))
-        [self.trigger selectItemAtIndex:0];
+    self.trigger.itemArray[1].enabled=YES;
+    self.trigger.itemArray[2].enabled=pushKey!=NULL;
     BOOL ptt=self.trigger.indexOfSelectedItem==2;
     self.listen.hidden=ptt;
     self.save.title=ptt?@"应用按住说话":self.listen.state && self.listen.enabled ? @"应用并启动监听" : @"应用配置";
     self.save.accessibilityLabel=self.save.title;
     if (sender) {
         self.status.stringValue=self.unlinked?@"填入本机端口与模型，或选择外部服务。":
-            self.ready?@"共享选择仅本次运行有效。":@"共享开关需单独允许，应用时生效。";
+            self.ready?@"应用后记住共享选择，重启时暂停监听。":@"共享开关需单独允许，应用时生效。";
         self.status.textColor=muted();
     }
     refreshViews(self.body);
@@ -385,6 +435,10 @@ static void refreshViews(NSView *view) {
     self.probe.enabled=YES; self.diagnosis=nil; self.probe.toolTip=nil;
 }
 - (void)controlTextDidChange:(NSNotification *)note {
+    if (note.object==self.model && [self.service isEqual:@"qwen-live"]) {
+        self.consent.state=self.images.state=self.audio.state=NSControlStateValueOff;
+        self.apiKey.stringValue=@"";
+    }
     [self resetProbe]; [self update:note.object];
 }
 - (void)preset:(InstrumentKey *)key {
@@ -397,6 +451,8 @@ static void refreshViews(NSView *view) {
     [self select:key];
 }
 - (void)select:(id)sender {
+    if (sender==self.provider && [self.selectedService isEqual:self.service]) return;
+    self.selectedService=self.service;
     [self resetProbe];
     self.consent.state=self.images.state=self.local?NSControlStateValueOn:NSControlStateValueOff;
     self.audio.state=NSControlStateValueOff;
@@ -461,8 +517,9 @@ static void refreshViews(NSView *view) {
     [self.check resume];
 }
 - (void)present:(NSArray *)parts {
-    if (parts.count!=6) return;
+    if (parts.count!=6 && parts.count!=10) return;
     if (!self.window) [self build];
+    restoreOptions(parts);
     [self thaw];
     self.version=parts[0]; self.busy=self.disconnecting=NO;
     self.page=0;
@@ -471,6 +528,11 @@ static void refreshViews(NSView *view) {
     [self select:nil];
     if (i!=NSNotFound) self.model.stringValue=parts[2];
     self.port.stringValue=parts[3];
+    if (parts.count==10 && i!=NSNotFound) {
+        self.images.state=[parts[6] integerValue];
+        self.consent.state=[parts[7] integerValue];
+        self.audio.state=[parts[8] integerValue];
+    }
     [self.language selectItemAtIndex:[panel.voice.language isEqual:@"en-US"]?1:0];
     [self.trigger selectItemAtIndex:panel.triggerMode];
     [self.scope selectItemAtIndex:panel.screen.appOnly?0:1];
@@ -479,7 +541,8 @@ static void refreshViews(NSView *view) {
     self.compact.state=panel.compact;
     self.discard.state=panel.discard;
     self.listen.state=panel.noMic ? NSControlStateValueOff : NSControlStateValueOn;
-    self.status.stringValue=@"设置期间暂停监听。共享选择仅本次运行有效。";
+    self.status.stringValue=parts.count==10 ? @"已恢复配置和共享选择。密钥留空复用，重启后手动监听。" :
+        @"设置期间暂停监听。应用后记住共享选择。";
     [self themeChanged:nil];
     [self update:nil];
     [self.window makeKeyAndOrderFront:nil];
@@ -499,6 +562,9 @@ static void refreshViews(NSView *view) {
 }
 - (void)fail:(NSString *)reason {
     [self thaw];
+    if ([reason hasPrefix:@"服务地址或工作空间已变化"]) {
+        self.consent.state=self.images.state=self.audio.state=NSControlStateValueOff;
+    }
     self.busy=self.disconnecting=NO;
     self.status.textColor=signalRed(); self.status.stringValue=reason;
     [self update:nil];
@@ -527,6 +593,10 @@ static void refreshViews(NSView *view) {
         [self fail:@"请移除换行、竖线或控制字符。"]; return;
     }
     self.pendingOnly=self.only.state==NSControlStateValueOn;
+    form=[form stringByAppendingFormat:@"|%ld%ld%ld%d%d%d%d",
+        (long)self.trigger.indexOfSelectedItem,(long)self.scope.indexOfSelectedItem,
+        (long)self.guardTime.indexOfSelectedItem,(int)self.compact.state,(int)self.guide.state,
+        (int)self.discard.state,(int)self.pendingOnly];
     self.pendingLanguage=self.language.indexOfSelectedItem==1?@"en-US":@"zh-CN";
     self.busy=YES;
     self.status.stringValue=cut?@"正在切断连接…":@"正在检查并应用设置…";
@@ -579,9 +649,17 @@ static void refreshViews(NSView *view) {
 void air_settings(const char *type, const char *value) {
     NSString *kind=[NSString stringWithUTF8String:type];
     NSString *data=[NSString stringWithUTF8String:value];
-    if ([kind isEqual:@"settings"]) {
+    if ([kind isEqual:@"available"]) {
+        restoreOptions([data componentsSeparatedByString:@"|"]);
+    } else if ([kind isEqual:@"resumed"] || [kind isEqual:@"listen"]) {
+        panel.remembered=nil;
+        [panel startListening];
+    } else if ([kind isEqual:@"settings"]) {
         if (!preferences) preferences=AirSettings.new;
         [preferences present:[data componentsSeparatedByString:@"|"]];
-    } else if ([kind isEqual:@"invalid"]) [preferences fail:data];
-    else if ([kind isEqual:@"saved"]) [preferences saved];
+    } else if ([kind isEqual:@"invalid"]) {
+        if ([data hasPrefix:@"服务地址或工作空间已变化"]) panel.remembered=nil;
+        [preferences fail:data];
+    }
+    else if ([kind isEqual:@"saved"]) { panel.remembered=nil; [preferences saved]; }
 }

@@ -3,6 +3,22 @@
 #import <Foundation/Foundation.h>
 #import <unistd.h>
 
+// Pass only numeric status and a fixed diagnostic flag. Never emit the raw
+// peer reason, NSError, headers or URL. They can include private data.
+static void socketFailed(NSURLSessionWebSocketTask *task, int result) {
+    NSInteger http=[task.response isKindOfClass:NSHTTPURLResponse.class] ?
+        ((NSHTTPURLResponse *)task.response).statusCode : 0;
+    BOOL depleted=NO;
+    if (task.closeCode==1011 && task.closeReason.length) {
+        NSString *reason=[[NSString alloc] initWithData:task.closeReason encoding:NSUTF8StringEncoding];
+        depleted=[reason.lowercaseString containsString:@"prepayment credits are depleted"];
+    }
+    fprintf(stdout,"{\"_airstepSocket\":{\"http\":%ld,\"close\":%ld,\"prepaidEmpty\":%s}}\n",
+            (long)http,(long)task.closeCode,depleted?"true":"false");
+    fflush(stdout);
+    _exit(result);
+}
+
 @interface AirSocket : NSObject <NSURLSessionTaskDelegate>
 @property(strong) NSURLSessionWebSocketTask *task;
 @end
@@ -15,7 +31,7 @@
 - (void)receive {
     [self.task receiveMessageWithCompletionHandler:^(NSURLSessionWebSocketMessage *message, NSError *error) {
         @autoreleasepool {
-            if (error || !message) _exit(2);
+            if (error || !message) socketFailed(self.task,2);
             NSData *data = message.type==NSURLSessionWebSocketMessageTypeData ?
                 message.data : [message.string dataUsingEncoding:NSUTF8StringEncoding];
             if (!data.length || data.length>4000000) _exit(3);
@@ -49,7 +65,7 @@ static int bridge(NSURLRequest *request) {
                 dispatch_semaphore_t done = dispatch_semaphore_create(0);
                 NSURLSessionWebSocketMessage *msg = [[NSURLSessionWebSocketMessage alloc] initWithString:text];
                 [socket.task sendMessage:msg completionHandler:^(NSError *error) {
-                    if (error) _exit(9);
+                    if (error) socketFailed(socket.task,9);
                     dispatch_semaphore_signal(done);
                 }];
                 if (dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC))) return 10;

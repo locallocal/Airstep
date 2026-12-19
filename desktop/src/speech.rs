@@ -119,7 +119,7 @@ impl Voice {
         let value = |key| args.windows(2).find(|p| p[0] == key).map(|p| p[1].clone());
         let service = value("--stt-port").map(|p| (p, value("--stt-model").unwrap_or_else(|| "whisper-1".into())));
         let enabled = !cfg!(test) && !std::env::args().any(|s| s=="--no-mic") && (cfg!(windows) || service.is_some());
-        Self { job: None, service, python, root, enabled, available: enabled, stop_only:false, next: Instant::now() }
+        Self { job: None, service, python, root, enabled:false, available: enabled, stop_only:false, next: Instant::now() }
     }
 
     pub fn configure(&mut self, pair: &str) {
@@ -201,10 +201,6 @@ impl Voice {
                     if crate::state::stop_phrase(&text) { self.stop(); return Some(Event::Stop); }
                     if self.stop_only || state.phase!=Phase::Idle { return None; }
                     if text.trim().is_empty() || text.chars().any(char::is_control) { return None; }
-                    if state.external && !text.starts_with("助手") && !text.to_ascii_lowercase().starts_with("airstep ") {
-                        state.message="外部模型请用“助手”开头。".into();
-                        return None;
-                    }
                     return Some(Event::Ask(text));
                 }
             }
@@ -247,6 +243,7 @@ mod tests {
         let mut voice = Voice::new(&[], PathBuf::new(), PathBuf::new());
         let mut state = State::new();
         state.phase = Phase::Idle;
+        state.external = true;
         voice.job = Some(Job::start(Command::new("/bin/cat"), "下一页".as_bytes().to_vec(),
                                     Kind::Recognize, 3).unwrap());
         let mut received = false;

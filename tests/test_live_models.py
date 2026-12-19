@@ -42,6 +42,12 @@ for line in sys.stdin:
         if "text" in d:
             info=json.loads(d["text"])
             goal=info["goal"]
+            if goal in ("recover", "stale", "empty"):
+                if not n:
+                    first = info["request"]
+                else:
+                    assert info["request"] != first
+                    assert audio and jpg and "Correction" in info["instruction"]
         if "activityEnd" in d:
             assert jpg and audio
             active=False
@@ -49,6 +55,22 @@ for line in sys.stdin:
             response=dict(action="open" if n==1 else "done",value="browser" if n==1 else "",
                           evidence="fixture",verified=n>1,request=info["request"])
             if goal=="wrong": response["request"]="stale"
+            if goal in ("recover","stale","empty"):
+                if n==1 or goal=="empty":
+                    if n>2: raise AssertionError("too many attempts")
+                    print('{"serverContent":{"turnComplete":true}}')
+                    continue
+                if goal=="stale": response["request"]=first
+            if goal=="duplicate":
+                response.update(action="open",value="browser",verified=False)
+            if goal=="flow":
+                assert "request" in info and "instruction" in info
+                steps=[("open","browser"),("open","browser"),("location",""),("type","flow"),("enter",""),("enter",""),("done","")]
+                assert ("Correction" in info["instruction"])==(n in (3,7))
+                assert len(info["executed"])==[0,1,1,2,3,4,4][n-1]
+                assert audio
+                audio=False
+                response.update(action=steps[n-1][0],value=steps[n-1][1],verified=n not in (1,2,6))
             if goal=="unsafe": response.update(action="shell",value="run")
             call=dict(id=str(n),name="propose_step",args=response)
             calls=[call,call] if goal=="two" else [call]
@@ -98,6 +120,24 @@ class LiveTest(unittest.TestCase):
         self.assertIsNone(m.stamp())
         self.assertTrue(ticket[0].closed.wait(2))
 
+    def test_live_setup_error_survives_audio_before_final(self):
+        for payload, expected in [
+            ({"_airstepSocket":{"http":101,"close":1011}}, "初始化失败 (1011)"),
+            ({"_airstepSocket":{"http":101,"close":1011,"prepaidEmpty":True}}, "预付额度已耗尽"),
+            ({"_airstepSocket":{"http":101,"close":1011,"prepaidEmpty":"private"}}, "初始化失败"),
+            ({"error":{"code":403, "message":"private raw details"}}, "HTTP 403"),
+            ({"error":{"code":429}}, "HTTP 429"),
+        ]:
+            script = "import sys;sys.stdin.readline();sys.stdin.readline();print(sys.argv[1])"
+            model = self.begin(GeminiLive(credential="offline"), script, json.dumps(payload))
+            stream = model.stream
+            self.assertTrue(stream.closed.wait(2))
+            model.media("a:"+PCM)
+            with self.assertRaises(ValueError) as error:
+                Computer(model,"打开浏览器","Darwin").decide(JPEG,ticket=model.stamp())
+            self.assertIn(expected, str(error.exception))
+            self.assertNotIn("private", str(error.exception))
+
     def test_google_rejects_bad_calls(self):
         for goal in ("wrong","two","missing","interrupt","cancel","unsafe"):
             with self.subTest(goal=goal):
@@ -105,6 +145,38 @@ class LiveTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     Computer(m,goal,"Darwin").decide(JPEG,ticket=m.stamp())
                 m.cancel()
+
+    def test_correction_is_bounded_and_requires_new_id(self):
+        for goal, reason in [("empty","没有调用动作"),("stale","编号不符"),("recover",None)]:
+            with self.subTest(goal=goal):
+                m=self.begin(GeminiLive(credential="offline"),GOOGLE)
+                c=Computer(m,goal,"Darwin")
+                if reason:
+                    with self.assertRaisesRegex(ValueError,reason):
+                        c.decide(JPEG,ticket=m.stamp())
+                else:
+                    self.assertIn("reply",c.decide(JPEG,ticket=m.stamp()))
+                self.assertEqual(c.history,[])
+                m.cancel()
+
+    def test_gemini_repeated_step_never_dispatched_twice(self):
+        m=self.begin(GeminiLive(credential="offline"),GOOGLE)
+        c=Computer(m,"duplicate","Darwin")
+        self.assertEqual(c.decide(JPEG,ticket=m.stamp())["step"],"open 7")
+        with self.assertRaisesRegex(ValueError,"重复了"):
+            c.decide("/9gC/9k=","browser",ticket=m.stamp())
+        self.assertEqual(c.history,[["open","browser"]])
+
+    def test_gemini_five_observations_reject_duplicate_open_and_enter(self):
+        m=self.begin(GeminiLive(credential="offline"),GOOGLE)
+        c=Computer(m,"flow","Darwin")
+        expected=["open 7","location ","type flow","enter ",None]
+        for n,focus in enumerate(("unknown","browser","address","address","browser")):
+            jpeg=base64.b64encode(bytes((255,216,n,255,217))).decode()
+            result=c.decide(jpeg,focus,ticket=m.stamp(),frame=n+1)
+            self.assertEqual(result.get("step"),expected[n])
+        self.assertIn("模型判断",result["reply"])
+        self.assertEqual(len(c.history),4)
 
     def test_revise_does_not_reuse_old_ticket(self):
         m=self.begin(GeminiLive(credential="offline"),GOOGLE)

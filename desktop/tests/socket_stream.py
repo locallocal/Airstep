@@ -59,6 +59,11 @@ class Peer(socketserver.StreamRequestHandler):
                 continue
             data = json.loads(body)
             body.clear()
+            if self.server.kind=="gemini-live" and self.server.fail_setup:
+                assert "setup" in data
+                reason=(1011).to_bytes(2,"big")+self.server.fail_setup
+                self.wfile.write(bytes([0x88,len(reason)])+reason)
+                return
             if messages:
                 for event in exchange(messages,data):
                     self.send(**event)
@@ -84,6 +89,7 @@ if __name__=="__main__":
         server.connections, server.events = 0, []
         server.image=threading.Event()
         server.kind=""
+        server.fail_setup=False
         threading.Thread(target=server.serve_forever,daemon=True).start()
         proc = subprocess.Popen([exe,str(server.server_address[1])],stdin=subprocess.PIPE,stdout=subprocess.PIPE,env={})
         stream = Stream(proc)
@@ -116,4 +122,19 @@ if __name__=="__main__":
                 stream.close()
                 proc.wait(timeout=3)
         assert server.connections==7
+        server.kind="gemini-live"
+        for reason, expected in [
+            (b"private close details", "初始化失败 (1011)"),
+            (b"Your prepayment credits are depleted. private project", "预付额度已耗尽 (1011)"),
+        ]:
+            server.fail_setup=reason
+            proc = subprocess.Popen([exe,str(server.server_address[1])],stdin=subprocess.PIPE,stdout=subprocess.PIPE,env={})
+            stream = GeminiLive.stream_class(proc)
+            try:
+                assert stream.closed.wait(4)
+                assert expected in stream.failure and "private" not in stream.failure
+                print("PASS Gemini Live · loopback ·",expected,"no raw error text")
+            finally:
+                stream.close()
+                proc.wait(timeout=3)
         server.shutdown()

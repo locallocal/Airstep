@@ -339,9 +339,11 @@ class Realtime(LocalModel):
             raise ValueError(f"请填写有效的 {self.provider} API Key，Codex 登录无法代替。")
         self.stream = None
         self.active = False
+        self.media_failure = None
 
     def media(self, data):
         if data=="begin":
+            self.media_failure = None
             if self._credential is None:
                 return
             if not self.stream or self.stream.closed.is_set():
@@ -372,6 +374,10 @@ class Realtime(LocalModel):
                 else:
                     self.cancel()
             except ValueError:
+                # Audio can outlive the socket while the final transcript is pending.
+                # Preserve its sanitized error until this turn reaches decide_desktop.
+                if self.stream and self.stream.closed.is_set():
+                    self.media_failure = self.stream.failure
                 self.cancel()
 
     def supersede(self):
@@ -384,7 +390,7 @@ class Realtime(LocalModel):
     def decide_desktop(self, task, instructions, detail, image, *, ticket=None, frame=0, captured=0):
         stream = self.stream
         if not self.active or not stream:
-            raise ValueError(self.failure)
+            raise ValueError(self.media_failure or self.failure)
         if not ticket or ticket[0] is not stream:
             raise ValueError("旧指令已取消。")
         return stream.decide(detail,image,epoch=ticket[1],stamp=frame,captured=captured)

@@ -306,7 +306,7 @@ unsafe fn build_settings() {
     pack(body,label("保存至 Secret Service。留空复用，填写新值可替换。"),false);
     connect(PROVIDER,"changed",select_service as P,null_mut());
     pack(body,label("语音使用 arecord 与本机转写服务。Codex 模型名可留空。"),false);
-    SHARE=gtk_check_button_new_with_label(c("允许所选外部服务接收语音转写和全屏画面，可能计费").as_ptr());
+    SHARE=gtk_check_button_new_with_label(c("允许直接外发语音转写和全屏画面，无需唤醒，可能计费").as_ptr());
     pack(body,SHARE,false);
     NOTICE=label("");
     gtk_label_set_line_wrap(NOTICE,1);
@@ -327,16 +327,20 @@ pub fn settings(kind:&str, value:&str) {
     unsafe {
         if kind=="settings" {
             let f:Vec<_>=value.split('|').collect();
-            if f.len()!=6 {return;}
+            if !matches!(f.len(),6|10) {return;}
             if SETTINGS.is_null() {build_settings();}
             VERSION=f[0].parse().unwrap_or(0);
             gtk_combo_box_set_active(PROVIDER,state::SERVICES.iter().position(|s|s.0==f[1]).unwrap_or(0) as I);
             select_service(null_mut(),null_mut());
+            if f.len()==10 && f[6]=="1" && f[7]=="1" {
+                gtk_toggle_button_set_active(SHARE,1);
+            }
             for i in 0..4 { gtk_entry_set_text(FIELDS[i],c(f[i+2]).as_ptr()); }
-            gtk_label_set_text(NOTICE,c("共享授权仅本次有效。保存后请从托盘恢复监听。").as_ptr());
+            gtk_label_set_text(NOTICE,c("应用后记住共享选择。保存后请从托盘恢复监听。").as_ptr());
             gtk_widget_set_sensitive(SAVE,1);
             gtk_window_present(SETTINGS);
-        } else if !SETTINGS.is_null() {
+        } else if matches!(kind,"saved"|"invalid") && !SETTINGS.is_null() {
+            if value.starts_with("服务地址或工作空间已变化") { gtk_toggle_button_set_active(SHARE,0); }
             if kind=="saved" {hide_settings(null_mut(),null_mut());}
             else {gtk_widget_set_sensitive(SAVE,1); gtk_label_set_text(NOTICE,c(value).as_ptr()); }
         }

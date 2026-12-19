@@ -8,6 +8,9 @@ static uint64_t observedStamp, heldStamp;
 static BOOL revising, resumeRequest, dispatchPending;
 static double speechAt, proposedAt, observationTime, finalSpeechAt, followupUntil, resumeUntil;
 static NSString *followup, *heldGoal, *pendingStep;
+static BOOL waitingForFrame;
+static uint64_t followupStamp;
+static pid_t followupPID;
 static NSArray *heldActions;
 static NSMutableArray *completedSteps;
 static CGDirectDisplayID heldDisplay;
@@ -18,6 +21,7 @@ static pid_t observedPID;
 static id observedWindow, observedField;
 static double feedbackDeadline, settleAt, feedbackWake, nextSample;
 static BOOL candidateSubtle;
+static double feedbackGrace;
 static NSUInteger feedbackTimer;
 static void endFeedback(void) {
     panel.screen.frameChanged = nil;
@@ -42,6 +46,7 @@ static void invalidateTurn(void) {
     revising=resumeRequest=dispatchPending=NO;
     speechAt=proposedAt=finalSpeechAt=sentAt=finalAt=0;
     pendingStep=followup=nil;
+    waitingForFrame=NO;
     completedSteps=nil;
     ++decisionSerial;
     ++turnID;
@@ -49,6 +54,7 @@ static void invalidateTurn(void) {
     spoken = submitted = nil;
     speculative = speechFinal = earlySent = waitForFinal = feedbackReady = NO;
     working = NO;
+    scrollAnchorValid=NO;
     panel.trash = nil;
     if (panel.guard.visible) panel.message.stringValue=@"";
     [panel.guard orderOut:nil];
@@ -66,7 +72,32 @@ static void invalidateTurn(void) {
     disarm();
 }
 
+// A completed turn discards its frames. Never reuse one for queued speech.
+// The task, expiry, foreground app and display must still match on arrival.
+static void checkFollowup(void) {
+    if (!waitingForFrame) return;
+    AirScreen *s=panel.screen;
+    if (!panel.idle || panel.locked || !panel.voice.active || !s.active ||
+        uptime()>=followupUntil || working || IsSecureEventInputEnabled() ||
+        followupPID!=NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier ||
+        s.display!=turnDisplay) {
+        followup=nil;
+        waitingForFrame=NO;
+        AIR_STAGE("followup-expired");
+        return;
+    }
+    if (!s.frame || !s.last || s.newest<=followupStamp || ![s scopeCurrent]) return;
+    NSString *goal=followup;
+    followup=nil;
+    waitingForFrame=NO;
+    lead=nil;
+    panel.handled=NO;
+    AIR_STAGE("followup-ready");
+    [panel recognize:goal stage:Final];
+}
+
 static void abortTurn(NSString *reason) {
+    AIR_STAGE("turn-cancelled");
     panel.handled = YES;
     invalidateTurn();
     panel.send(AbortTask,NULL);
@@ -79,7 +110,7 @@ static BOOL sameTarget(void) {
 #else
     AirScreen *s = panel.screen;
     if (![s scopeCurrent] || !working || !s.active || !s.frame || !s.last || !baseline || s.display!=turnDisplay ||
-        !NSPointInRect(NSEvent.mouseLocation,s.bounds) || IsSecureEventInputEnabled() ||
+        IsSecureEventInputEnabled() ||
         uptime()-s.time>1.5 || different(baseline,s.last) ||
         NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=observedPID) return NO;
     if (s.newest<observedStamp || uptime()-capturedAt>25) return NO;
@@ -125,8 +156,11 @@ static void observeFrame(NSString *goal) {
     if (!goal.length && (simulatedKind==6 || simulatedKind==5)) focus = @"address";
 #else
     if (addressBar(observedField,observedWindow)) focus = @"address";
+    else if (defaultBrowser()) focus = @"browser";
     else if (observedField && [@[@"AXTextField",@"AXTextArea"] containsObject:axValue(observedField,kAXRoleAttribute)]) focus = @"text";
 #endif
+    if ([focus isEqual:@"address"]) { AIR_STAGE("focus-address"); }
+    else if ([focus isEqual:@"browser"]) { AIR_STAGE("focus-browser"); }
     BOOL partial = goal.length && !speechFinal;
     NSString *extension = nil;
     if (goal.length) {
@@ -169,6 +203,8 @@ static void observeFrame(NSString *goal) {
                 timing("observation_to_request",capturedAt);
                 if (streaming) lastVideo=baseline;
                 sentAt = uptime();
+                if (goal.length) { AIR_STAGE("decision-request"); }
+                else { AIR_STAGE("verification-request"); }
                 panel.send(Ask,packet.UTF8String);
             });
         }
@@ -180,6 +216,7 @@ static void checkFeedback(void) {
     if (!working || !screen.frameChanged) return;
     double now = uptime();
     if (now>=feedbackDeadline || !screen.active || screen.display!=turnDisplay) {
+        AIR_STAGE("feedback-timeout");
         abortTurn(@"未观察到稳定的新画面，无法验证。");
         return;
     }
@@ -193,7 +230,9 @@ static void checkFeedback(void) {
             if (!candidate) timing("dispatch_to_first_change",actionAt);
             candidate = screen.last;
             candidateSubtle = subtle;
-            settleAt = now+.040;
+            // Give a browser time to finish focusing or navigating before
+            // submitting a transitional blank page for verification.
+            settleAt = MAX(now+.040,actionAt+feedbackGrace);
         }
         double ready = subtle ? MAX(settleAt,actionAt+.120) : settleAt;
         if (now>=ready) {
@@ -227,8 +266,27 @@ static void checkFeedback(void) {
 }
 static void didInput(BOOL sent) {
     if (!working) return;
-    if (!sent) { abortTurn(@"没有执行 · 请检查辅助功能、输入监控、目标和焦点。"); return; }
+    if (!sent) {
+        AIR_STAGE("dispatch-failed");
+        if (!AXIsProcessTrusted()) {
+            AIR_STAGE("accessibility-required");
+            panel.liveError=@"输入暂停 · 请允许辅助功能";
+        } else if (!CGPreflightListenEventAccess()) {
+            AIR_STAGE("listen-required");
+            panel.liveError=@"输入暂停 · 请允许输入监控";
+        } else if (!CGPreflightPostEventAccess()) {
+            AIR_STAGE("post-required");
+            panel.liveError=@"输入暂停 · 请核对事件发送权限";
+        }
+        abortTurn(panel.liveError ?: @"未执行 · 无法核对窗口、焦点或输入内容。");
+        return;
+    }
+    AIR_STAGE("dispatch-accepted");
     dispatchPending=NO;
+    feedbackGrace=0;
+    if (liveMode(panel.mode))
+        feedbackGrace = [pendingStep isEqual:@"enter "] ? .65 :
+            [pendingStep isEqual:@"open 7"] ? .25 : [pendingStep hasPrefix:@"type "] ? .25 : 0;
     if (pendingStep) {
         if (!completedSteps.count) {
             if (speechAt && actionAt>=speechAt) streamMetric("speech_to_first_action_ms",1000*(actionAt-speechAt));
@@ -262,6 +320,7 @@ static void launched(void *context, bool sent) {
 }
 
 void air_perform(const char *step) {
+    AIR_STAGE("proposal");
     timing("request_to_action",sentAt);
     NSString *line = [NSString stringWithUTF8String:step];
     if (working && speculative && ([line isEqual:@"wait -"] || ![spoken isEqual:submitted])) {
@@ -273,12 +332,17 @@ void air_perform(const char *step) {
     }
     NSRange split = [line rangeOfString:@" "];
     if (!working || !panel.voice.active || !sameTarget() || split.location==NSNotFound) {
+        AIR_STAGE("target-changed");
         abortTurn(@"目标窗口或画面已变化，未执行。"); return;
     }
     pendingStep=line;
     proposedAt=uptime();
     NSString *action = [line substringToIndex:split.location];
     NSString *value = [line substringFromIndex:split.location+1];
+    if ([action isEqual:@"open"]) { AIR_STAGE("proposed-open"); }
+    else if ([action isEqual:@"location"]) { AIR_STAGE("proposed-location"); }
+    else if ([action isEqual:@"type"]) { AIR_STAGE("proposed-type"); }
+    else if ([action isEqual:@"enter"]) { AIR_STAGE("proposed-enter"); }
     if (speculative) {
         if (![@[@"open",@"location",@"scroll"] containsObject:action]) {
             abortTurn(@"等待完整指令。"); return;

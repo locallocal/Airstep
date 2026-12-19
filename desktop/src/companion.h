@@ -25,13 +25,49 @@
     [NSRunLoop.mainRunLoop addTimer:self.pulse forMode:NSRunLoopCommonModes];
 }
 
-- (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
-    CGFloat y=4+self.beat*1.4;
-    NSColor *beacon=self.waiting?amber():self.listening?signalRed():muted();
-    box(NSMakeRect(4,y,34,34),10,tint(0x15181E),[NSColor.whiteColor colorWithAlphaComponent:.6]);
-    steps(NSMakeRect(9,y+5,24,24),tint(0xF2F4F8),beacon);
-    if (self.hearing) light(29.25,y+8.75,3.1+self.beat*.7,beacon,YES);
+    (void)dirty;
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform *lift = [NSAffineTransform transform];
+    [lift translateXBy:0 yBy:self.beat * 1.6];
+    [lift concat];
+    NSBezierPath *wing = NSBezierPath.bezierPath;
+    [wing moveToPoint:NSMakePoint(5,30)];
+    [wing curveToPoint:NSMakePoint(10,35) controlPoint1:NSMakePoint(4,34) controlPoint2:NSMakePoint(6,36)];
+    [wing lineToPoint:NSMakePoint(31,28)];
+    [wing curveToPoint:NSMakePoint(34,12) controlPoint1:NSMakePoint(38,26) controlPoint2:NSMakePoint(39,18)];
+    [wing curveToPoint:NSMakePoint(16,10) controlPoint1:NSMakePoint(29,6) controlPoint2:NSMakePoint(21,6)];
+    [wing lineToPoint:NSMakePoint(12,6)];
+    [wing curveToPoint:NSMakePoint(9,8) controlPoint1:NSMakePoint(10,4) controlPoint2:NSMakePoint(9,5)];
+    [wing closePath];
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow = [NSShadow new];
+    shadow.shadowBlurRadius = 3;
+    shadow.shadowOffset = NSMakeSize(0,-1);
+    shadow.shadowColor = [NSColor.blackColor colorWithAlphaComponent:.25];
+    [shadow set];
+    [card() setFill];
+    [wing fill];
+    [NSGraphicsContext restoreGraphicsState];
+    [[ink() colorWithAlphaComponent:.94] setStroke];
+    wing.lineWidth = 1.5;
+    [wing stroke];
+
+    // Closed eyes when paused. Keep the face legible without relying on color.
+    BOOL awake=self.listening || self.waiting || self.hearing;
+    NSColor *eyes=self.waiting ? amber() : self.hearing ? signalRed() : ink();
+    [eyes setFill];
+    for (int i=0; i<2; i++) {
+        CGFloat height = 7.5 + (i ? 2.2 : -2.2)*self.beat;
+        NSRect eye = awake ? NSMakeRect(15+i*8,20.75-height/2,3.6,height) : NSMakeRect(14+i*8,19,5,2);
+        [plate(eye,1.8) fill];
+    }
+    if (awake) {
+        [card() setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(27,24,9,9)] fill];
+        light(31.5,28.5,self.hearing ? 3.25+.35*self.beat : 3.1,self.waiting ? amber() : signalRed(),NO);
+    }
+    [NSGraphicsContext restoreGraphicsState];
 }
 @end
 
@@ -55,7 +91,7 @@ static NSPanel *floating(NSSize size) {
 // The badge travels independently of the system cursor. Keep both the
 // caption and badge on the same side of the point or highlighted control.
 static NSPoint badgePosition(NSRect area, NSRect anchor, CGFloat bubbleWidth, BOOL *right) {
-    CGFloat room = 66 + (bubbleWidth>0 ? bubbleWidth+4 : 0);
+    CGFloat room = 15 + 42 + 4 + (bubbleWidth>0 ? bubbleWidth+6 : 0);
     CGFloat leftSpace = NSMinX(anchor)-NSMinX(area);
     CGFloat rightSpace = NSMaxX(area)-NSMaxX(anchor);
     *right = rightSpace>=room || rightSpace>=leftSpace;

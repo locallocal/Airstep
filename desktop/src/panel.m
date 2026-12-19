@@ -2,6 +2,11 @@
 #import <AppKit/AppKit.h>
 #import <stdbool.h>
 #import <Carbon/Carbon.h>
+#import <os/log.h>
+// Opt in for a launch only. Each event must be a compile-time literal.
+// Never log speech, keys, screenshots, paths, model responses or window names.
+#define AIR_STAGE(label) do { if (diagnostics) os_log(OS_LOG_DEFAULT,"Airstep stage " label); } while (0)
+static BOOL diagnostics;
 #import "voice.h"
 #import "open.h"
 #import "instruments.h"
@@ -9,17 +14,19 @@
 @class AirScreen, AirTrash;
 
 typedef void (*AirEvent)(int, const char *);
-enum { Tick, Ask, AbortTask, Full, Stop, Collapse, Escape, Unlock, Quit, Media, Configure, Revise };
+void air_render(const char *mode, const char *text, bool idle, bool locked);
+enum { Tick, Ask, AbortTask, Full, Stop, Collapse, Escape, Unlock, Quit, Media, Configure, Revise, ResumeListening };
 
 @interface AirPanel : NSObject <NSApplicationDelegate>
 @property(nonatomic, strong) NSStatusItem *item;
-@property(nonatomic,copy) NSString *mode, *response;
+@property(nonatomic,copy) NSString *mode, *response, *remembered;
 @property(nonatomic,strong) AirTrash *trash;
 @property(nonatomic,strong) AirCompanion *companion;
 @property(nonatomic) BOOL idle,compact,guide,discard,shortGuard;
 @property(nonatomic) NSInteger triggerMode;
 @property(nonatomic,strong) NSPanel *bar,*guard;
-@property(nonatomic,copy) NSString *heard;
+@property(nonatomic,copy) NSString *heard, *liveError;
+@property(nonatomic) double accessCheckAt;
 @property(nonatomic) double trashExpiry;
 @property(nonatomic,strong) AirScreen *screen;
 @property(nonatomic) BOOL locked, noScreen, external, screenAttempt;
@@ -35,6 +42,7 @@ enum { Tick, Ask, AbortTask, Full, Stop, Collapse, Escape, Unlock, Quit, Media, 
 
 - (void)stopTask:(id)sender;
 - (void)resume;
+- (void)startListening;
 - (void)quit:(id)sender;
 - (void)recognize:(NSString *)text stage:(AirStage)stage;
 - (void)pause;
@@ -43,6 +51,7 @@ enum { Tick, Ask, AbortTask, Full, Stop, Collapse, Escape, Unlock, Quit, Media, 
 - (void)preferences:(id)sender;
 - (void)caption:(NSString *)text;
 - (void)place;
+- (void)indicator;
 - (BOOL)locate:(NSString *)text;
 @end
 
@@ -53,6 +62,7 @@ extern bool air_stop_phrase(const char *);
 #endif
 static AirPanel *panel;
 #import "drive.h"
+static BOOL displayPinned(void);
 #import "screen.h"
 static EventHotKeyRef pushKey, stopKey, approveKey;
 static BOOL keysHeld[4];
@@ -118,6 +128,7 @@ static NSString *approvalKeys(void) {
 }
 
 #import "computer.h"
+static BOOL displayPinned(void) { return working || streaming || waitingForFrame; }
 #import "settings.h"
 #import "airbar.h"
 #ifdef AIR_E2E_TEST
@@ -141,7 +152,10 @@ static NSString *approvalKeys(void) {
     NSPoint origin = badgePosition(area,anchor,self.message.stringValue.length ? size.width : 0,&right);
     NSPoint current = self.badge.frame.origin;
     CGFloat dx = origin.x-current.x, dy = origin.y-current.y;
-    if (!target && !self.trash && self.badge.visible && NSContainsRect(area,self.badge.frame)
+    BOOL sameSide = right ? current.x>=NSMaxX(anchor)+4 : current.x+42<=NSMinX(anchor)-4;
+    BOOL captionFits = !self.message.stringValue.length || (right ?
+        current.x+48+size.width<=NSMaxX(area)-4 : current.x-6-size.width>=NSMinX(area)+4);
+    if (sameSide && captionFits && !target && !self.trash && self.badge.visible && NSContainsRect(area,self.badge.frame)
         && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion &&
         hypot(dx,dy)>3 && hypot(dx,dy)<700) {
         origin = NSMakePoint(round(current.x+dx*.36),round(current.y+dy*.36));
@@ -159,7 +173,7 @@ static NSString *approvalKeys(void) {
     }
     if (!NSEqualPoints(current,origin)) [self.badge setFrameOrigin:origin];
     if (!self.message.stringValue.length) return;
-    CGFloat x = right ? origin.x+45 : origin.x-size.width-3;
+    CGFloat x = right ? origin.x+48 : origin.x-size.width-6;
     x = MAX(NSMinX(area)+4,MIN(NSMaxX(area)-size.width-4,x));
     CGFloat y = MIN(NSMaxY(area)-size.height-4,MAX(NSMinY(area)+4,origin.y+20-size.height/2));
     [self.bubble setFrameOrigin:NSMakePoint(x,y)];
@@ -208,6 +222,7 @@ static NSString *approvalKeys(void) {
     [self.bubble orderOut:nil];
     self.message.stringValue=@"";
     self.screenAttempt = NO;
+    self.liveError=nil; self.accessCheckAt=0;
     [self.screen stop];
     [self.voice stop];
     self.companion.hearing = NO;
@@ -217,6 +232,11 @@ static NSString *approvalKeys(void) {
 }
 
 - (void)resume {
+    if (!preferences.window.visible && !self.locked && self.idle && !self.voice.active && !self.noMic)
+        self.send(ResumeListening,NULL);
+}
+
+- (void)startListening {
 #if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
     if (preferences.window.visible || self.locked || !self.idle || self.voice.active) return;
     if (self.triggerMode==2 && !keysHeld[1]) {
@@ -280,7 +300,7 @@ static NSString *approvalKeys(void) {
 #if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
         if (stage == Listening && !self.noScreen && !self.screenAttempt) {
             self.screenAttempt = YES;
-            [self.screen start];
+            [self.screen startWithPrompt:YES];
         }
 #endif
         if (stage == Fault) {
@@ -295,9 +315,14 @@ static NSString *approvalKeys(void) {
         return;
     }
     if (self.handled || NSApp.modalWindow || !self.voice.active || !text.length) return;
+    if (waitingForFrame) { waitingForFrame=NO; followup=nil; }
     BOOL final = stage == Final;
-    BOOL awake = (!self.external && self.triggerMode!=0) || [text hasPrefix:@"助手"] ||
+    BOOL awake = self.triggerMode!=0 || [text hasPrefix:@"助手"] ||
         [text.lowercaseString hasPrefix:@"airstep "] || [text.lowercaseString hasPrefix:@"airstep,"];
+    if (final) {
+        if (awake) { AIR_STAGE("voice-final"); }
+        else { AIR_STAGE("voice-not-addressed"); }
+    }
     if (!working || (speculative && !speechFinal))
         self.heard=awake && !IsSecureEventInputEnabled()?text:nil;
     NSUInteger change = ++revision;
@@ -334,19 +359,21 @@ static NSString *approvalKeys(void) {
                     observeFrame(spoken);
             };
             if (final) latest();
+            // A revised Gemini request needs a fresh socket. Revoke once
+            // and stream the rest of the utterance until the final transcript.
+            else if ([self.mode containsString:@"Gemini Live"]) return;
             else dispatch_after(dispatch_time(DISPATCH_TIME_NOW,140*NSEC_PER_MSEC),dispatch_get_main_queue(),latest);
         } else if (final && waitForFinal) observeFrame(spoken);
         return;
     }
-    // At most one fresh, explicitly addressed follow-up. Never queue approval,
-    // raw audio or ambient speech while a task is running.
+    // Keep only one final follow-up under the selected trigger policy.
+    // Never carry microphone data or an approval into a later task.
     if (working && speechFinal && !self.trash) {
-        BOOL addressed=[text hasPrefix:@"助手"] || [text.lowercaseString hasPrefix:@"airstep "]
-            || [text.lowercaseString hasPrefix:@"airstep,"];
         followup=nil;
-        if (final && addressed && ![text isEqual:spoken] && text.length<=1000) {
+        if (final && awake && !IsSecureEventInputEnabled() && ![text isEqual:spoken] && text.length<=1000) {
             followup=text;
-            followupUntil=uptime()+5;
+            followupUntil=uptime()+10;
+            AIR_STAGE("followup-queued");
             [self caption:@"完成当前任务后继续…"];
         }
         return;
@@ -363,15 +390,24 @@ static NSString *approvalKeys(void) {
         if (final) [self caption:@"请以“助手”开头，唤醒后才会发送转写和画面。"];
         return;
     }
-    if (!self.screen.active || !self.screen.frame) {
-        if (final) [self caption:@"需要可用的屏幕录制画面。"];
+    if (!self.screen.active || !self.screen.frame || ![self.screen scopeCurrent] || ![self.screen displayCurrent]) {
+        if (final) { AIR_STAGE("screen-not-ready"); }
+        if (final) [self caption:self.screen.needsPermission ?
+            @"没有发送指令 · 请在系统设置的“屏幕与系统音频录制”中允许 Airstep，按系统提示重新打开。" :
+            self.screen.problem ?: @"未获取到可用画面，请切回目标应用再说一次。"];
         return;
     }
     if (self.external && !self.handled && !spoken && !liveMode(self.mode)) {
         panel.send(Media,"warm");
         spoken = text;
     }
+    self.liveError=nil;
+    if (!streaming) rememberScrollAnchor();
     beginMedia(final);
+    if (liveMode(self.mode) && !streaming) {
+        if (final) [self caption:@"实时输入尚未就绪，请检查画面和焦点后重试。"];
+        return;
+    }
     double speechStart=self.voice.speechStart;
     if (self.voice.level) {
         uint64_t first=atomic_load(&self.voice.level->firstSound);
@@ -406,7 +442,9 @@ static NSString *approvalKeys(void) {
     NSString *visual = self.screen.active ? (self.screen.appOnly ? @"仅聚焦应用" : @"显示器全屏") : @"画面关闭";
     [menu addItemWithTitle:[NSString stringWithFormat:@"%@ · %@",audio,visual] action:NULL keyEquivalent:@""];
     [menu addItemWithTitle:self.voice.diagnostic action:NULL keyEquivalent:@""];
-    [menu addItemWithTitle:self.mode ?: @"正在连接" action:NULL keyEquivalent:@""];
+    NSString *problem=self.screen.problem ?: self.liveError;
+    if (problem.length) [menu addItemWithTitle:problem action:NULL keyEquivalent:@""];
+    [menu addItemWithTitle:self.remembered ?: self.mode ?: @"正在连接" action:NULL keyEquivalent:@""];
     [menu addItem:NSMenuItem.separatorItem];
     NSArray *options = @[@"普通话", @"English (US)", @"模型与服务…",
         @"停止", self.locked ? @"解锁" : @"恢复监听", @"系统权限…", @"退出 Airstep"];
@@ -429,7 +467,16 @@ static NSString *approvalKeys(void) {
     [menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil];
 }
 
+- (void)handlePointerOrKey:(NSEventType)type {
+    if (type==NSEventTypeMouseMoved) {
+        if (!self.motion && !self.trash) [self place];
+        return;
+    }
+    if ((working || streaming || waitingForFrame) && !self.trash) [self takeOver];
+}
+
 - (void)takeOver {
+    AIR_STAGE("takeover");
     NSString *goal=spoken;
     NSArray *history=completedSteps.copy;
     BOOL mayResume=speechFinal && history.count && history.count<6 && !pendingStep && !panel.trash;
@@ -499,6 +546,8 @@ static NSString *approvalKeys(void) {
                 [panel stopTask:nil];
             }];
     }
+    diagnostics=[NSProcessInfo.processInfo.environment[@"AIRSTEP_DIAGNOSTICS"] isEqual:@"1"];
+    AIR_STAGE("started");
     self.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     self.item.button.image = mark();
     self.item.button.imagePosition = NSImageLeft;
@@ -548,13 +597,15 @@ static NSString *approvalKeys(void) {
         }];
 #endif
     self.screen.report = ^(NSString *status) {
+        if (panel.screen.needsPermission) { AIR_STAGE("missing-capture-permission"); }
         if (!panel.trash) [panel caption:status];
     };
     self.voice.update = ^(NSString *text, AirStage stage) { [panel recognize:text stage:stage]; };
     [self indicator];
 #if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
     if (!self.noMic) [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskKeyDown|NSEventMaskLeftMouseDown|
-        NSEventMaskRightMouseDown|NSEventMaskScrollWheel|NSEventMaskMouseMoved handler:^(NSEvent *event) {
+        NSEventMaskRightMouseDown|NSEventMaskOtherMouseDown|NSEventMaskLeftMouseDragged|
+        NSEventMaskRightMouseDragged|NSEventMaskOtherMouseDragged|NSEventMaskScrollWheel|NSEventMaskMouseMoved handler:^(NSEvent *event) {
         if (event.type==NSEventTypeKeyDown && event.keyCode==kVK_Escape &&
             event.CGEvent && CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUnixProcessID)!=getpid()) {
             if (!event.isARepeat && !preferences.window.visible) {
@@ -563,10 +614,8 @@ static NSString *approvalKeys(void) {
             }
             return;
         }
-        if (event.type==NSEventTypeMouseMoved && !panel.motion && !panel.trash) [panel place];
-        if ((!working && !streaming) || panel.trash || !event.CGEvent ||
-            CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUnixProcessID)==getpid()) return;
-        [panel takeOver];
+        if (event.CGEvent && CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUnixProcessID)!=getpid())
+            [panel handlePointerOrKey:event.type];
     }];
 #endif
     NSTimer *timer = [NSTimer timerWithTimeInterval:0.08 repeats:YES block:^(NSTimer *t) {
@@ -575,6 +624,22 @@ static NSString *approvalKeys(void) {
         if (heldGoal && uptime()>=resumeUntil) forgetResume();
         if (panel.voice.singleShot && panel.voice.active && !panel.voice.request && !panel.voice.task &&
             !keysHeld[1] && !working && !panel.trash) [panel pause];
+#if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
+        // Recheck an existing system grant without repeating the permission prompt.
+        // A rejected command is never saved for replay when the grant arrives.
+        if (panel.screen.needsPermission && panel.voice.active && !panel.noScreen &&
+            !panel.locked && !working && !preferences.window.visible && uptime()>=panel.accessCheckAt) {
+            panel.accessCheckAt=uptime()+2;
+            if (CGPreflightScreenCaptureAccess()) {
+                lead=nil;
+                [panel.screen startWithPrompt:NO];
+                // Drop the current utterance, including any pre-grant audio.
+                if (panel.voice.task) [panel.voice nextTurn:NO];
+                if (panel.screen.active) [panel caption:@"屏幕权限已生效，请重新说出指令。"];
+            }
+        }
+#endif
+        checkFollowup();
         videoTick();
         tickInstruments();
         BOOL signal = panel.voice.hearing;
@@ -658,29 +723,44 @@ void air_render(const char *mode, const char *text, bool idle, bool locked) {
     if (stop || (changed && panel.configured)) [panel pause];
     if (stop && preferences.busy) [preferences fail:@"配置被中断，请重新打开设置核对。"];
     if (idle && working) {
+        if ([panel.response hasPrefix:@"Gemini Live · "]) {
+            panel.liveError=panel.response;
+            if ([panel.response containsString:@"预付额度已耗尽"]) { AIR_STAGE("prepaid-exhausted"); }
+            else if ([panel.response containsString:@"1011"]) { AIR_STAGE("live-1011"); }
+            else if ([panel.response containsString:@"没有调用动作"]) { AIR_STAGE("missing-tool"); }
+            else if ([panel.response containsString:@"重复了"]) { AIR_STAGE("duplicate-step"); }
+            else if ([panel.response containsString:@"编号不符"]) { AIR_STAGE("wrong-request"); }
+            else if ([panel.response containsString:@"媒体未就绪"]) { AIR_STAGE("media-inactive"); }
+            else if ([panel.response containsString:@"撤销"]) { AIR_STAGE("tool-revoked"); }
+            else if ([panel.response containsString:@"服务端已打断"]) { AIR_STAGE("live-interrupted"); }
+            else if ([panel.response containsString:@"字段无效"]) { AIR_STAGE("invalid-fields"); }
+            else { AIR_STAGE("live-error"); }
+        } else if ([panel.response hasPrefix:@"模型判断 · "]) { AIR_STAGE("model-finished"); }
+        else if ([panel.response hasPrefix:@"模型未确认"]) { AIR_STAGE("unverified"); }
+        else if ([panel.response hasPrefix:@"没有可核对的地址栏"]) { AIR_STAGE("missing-address"); }
+        else if ([panel.response hasPrefix:@"实时决策超时"]) { AIR_STAGE("decision-timeout"); }
+        else if ([panel.response hasPrefix:@"已停止 · "]) { AIR_STAGE("model-declined"); }
+        else { AIR_STAGE("model-stopped"); }
         NSString *next=uptime()<followupUntil && [panel.response hasPrefix:@"模型判断 · "] ? followup : nil;
         timing("final_to_result",finalSpeechAt);
         invalidateTurn();
         if (next) {
-            NSUInteger token=turnID;
-            dispatch_async(dispatch_get_main_queue(),^{
-                if (turnID==token && panel.idle && panel.voice.active && !panel.locked && !working) {
-                    lead=nil;
-                    panel.handled=NO;
-                    [panel recognize:next stage:Final];
-                }
-            });
+            followup=next;
+            waitingForFrame=YES;
+            followupStamp=mach_absolute_time();
+            followupPID=NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+            followupUntil=MIN(followupUntil,uptime()+2);
+#if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
+            [panel.screen sample];
+#endif
         }
     }
     if (panel.configured && !panel.trash && !preferences.window.visible) [panel caption:panel.response];
     if (locked) [panel caption:@"已锁定 · 菜单栏可解锁"];
 #if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
     if (idle && !panel.configured) {
-        panel.configured = YES;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!panel.idle || [panel.response hasPrefix:@"已停止"]) return;
-            if (![NSProcessInfo.processInfo.arguments containsObject:@"--settings"] && !panel.noMic) [panel resume];
-        });
+        panel.configured=YES;
+        [panel caption:panel.response];
     }
 #endif
     [panel indicator];

@@ -32,16 +32,25 @@ static BOOL different(NSData *a, NSData *b) {
 @property(copy) void (^report)(NSString *);
 @property(copy) void (^frameChanged)(void);
 @property NSUInteger generation, check;
-@property BOOL active, busy, appOnly;
+@property BOOL active, busy, appOnly, needsPermission;
+@property(copy) NSString *problem;
 @property pid_t appPID;
 @property CGDirectDisplayID display;
 @property double time, refresh, started;
 @property NSRect bounds;
 - (BOOL)scopeCurrent;
+- (BOOL)displayCurrent;
 - (void)stop;
 - (void)sample;
 @end
 @implementation AirScreen
+- (BOOL)displayCurrent {
+#if defined(AIR_E2E_TEST) || defined(AIR_VIEW_TEST)
+    return YES;
+#else
+    return displayPinned() || NSPointInRect(NSEvent.mouseLocation,self.bounds);
+#endif
+}
 - (BOOL)scopeCurrent {
 #if defined(AIR_E2E_TEST) || defined(AIR_VIEW_TEST)
     return YES;
@@ -59,7 +68,7 @@ static BOOL different(NSData *a, NSData *b) {
 }
 - (void)accept:(id)frame signature:(NSData *)signature stamp:(uint64_t)stamp {
     if (!self.active || stamp <= self.newest) return;
-    if (![self scopeCurrent] || IsSecureEventInputEnabled() || !NSPointInRect(NSEvent.mouseLocation,self.bounds)) {
+    if (![self scopeCurrent] || IsSecureEventInputEnabled() || ![self displayCurrent]) {
         self.frame = self.last = self.before = nil;
         self.newest = mach_absolute_time();
         self.check++;
@@ -107,26 +116,33 @@ static BOOL different(NSData *a, NSData *b) {
     [self endStream];
     self.newest = 0;
     self.triedStream = NO;
-    self.active = self.busy = NO;
+    self.active = self.busy = self.needsPermission = NO;
+    self.problem=nil;
     [self.timer invalidate];
     self.timer = nil;
     self.frame = self.filter = nil;
     self.before = self.last = nil;
     self.time = self.refresh = 0;
 }
-- (void)start {
+- (void)missingAccess {
+    [self stop];
+    self.needsPermission=YES;
+    self.problem=@"请允许屏幕录制";
+    self.report(@"缺少屏幕录制权限 · 系统设置 → 隐私与安全性 → 屏幕与系统音频录制 → Airstep");
+}
+- (void)startWithPrompt:(BOOL)prompt {
     [self stop];
     if (@available(macOS 14.0,*)) {
         if (!CGPreflightScreenCaptureAccess()) {
             // Only reached by a user-launched, microphone-authorized session.
             // The system owns the decision. Never attempt to set permissions.
-            if (![NSUserDefaults.standardUserDefaults boolForKey:@"requestedScreenAccess"]) {
+            if (prompt && ![NSUserDefaults.standardUserDefaults boolForKey:@"requestedScreenAccess"]) {
                 [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"requestedScreenAccess"];
                 CGRequestScreenCaptureAccess();
             }
         }
         if (!CGPreflightScreenCaptureAccess()) {
-            self.report(@"画面识别需要屏幕录制权限 · 菜单栏阶梯图标可查看设置");
+            [self missingAccess];
             return;
         }
         self.active = YES;
@@ -135,17 +151,21 @@ static BOOL different(NSData *a, NSData *b) {
             [self sample];
         }];
         [self sample];
-    } else self.report(@"画面识别需要 macOS 14 或更高版本");
+    } else {
+        self.problem=@"画面识别需要 macOS 14+";
+        self.report(self.problem);
+    }
 }
 - (void)unavailable {
     [self stop];
-    self.report(@"画面采集已暂停 · 请检查权限或显示器");
+    self.problem=@"画面采集已暂停";
+    self.report(@"画面采集已暂停 · 请检查权限或显示器，停止后恢复监听");
 }
 - (void)sample {
     if (@available(macOS 14.0,*)) {
         if (!self.active) return;
         double now = NSProcessInfo.processInfo.systemUptime;
-        if (!CGPreflightScreenCaptureAccess()) { [self unavailable]; return; }
+        if (!CGPreflightScreenCaptureAccess()) { [self missingAccess]; return; }
         pid_t pid = self.appOnly ? NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier : 0;
         if (pid!=self.appPID) {
             self.generation++;
@@ -167,11 +187,18 @@ static BOOL different(NSData *a, NSData *b) {
             self.check++;
             return;
         }
-        NSScreen *monitor = NSScreen.mainScreen;
+        // A turn stays on its original display even when the mouse crosses screens.
+        BOOL pinned=displayPinned();
+        NSScreen *monitor = nil;
         for (NSScreen *screen in NSScreen.screens) {
-            if (NSPointInRect(NSEvent.mouseLocation,screen.frame)) { monitor=screen; break; }
+            if (pinned ? [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue]==self.display :
+                NSPointInRect(NSEvent.mouseLocation,screen.frame)) { monitor=screen; break; }
         }
-        if (!monitor) return;
+        if (!monitor || (pinned && !NSEqualRects(self.bounds,monitor.frame))) {
+            self.frame=self.last=nil;
+            if (pinned) [self unavailable];
+            return;
+        }
         CGDirectDisplayID display = [monitor.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
         if (self.display != display || !NSEqualRects(self.bounds,monitor.frame)) {
             self.generation++;

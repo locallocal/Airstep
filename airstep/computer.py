@@ -153,7 +153,7 @@ class Computer:
             raise ValueError("画面未变化，无法验证。")
         if time.monotonic()>self.deadline:
             raise ValueError("任务已过期。")
-        if focus not in ("address","text","unknown"):
+        if focus not in ("address","browser","text","unknown"):
             raise ValueError("无效的焦点状态。")
         detail = json.dumps({"goal":self.goal,"partial":partial,"resumed":self.resumed,"platform":self.system,
                              "focus":focus,"executed":self.history}, ensure_ascii=False, separators=(",",":"))
