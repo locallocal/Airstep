@@ -64,6 +64,7 @@ static AirPanel *panel;
 #import "drive.h"
 static BOOL displayPinned(void);
 #import "screen.h"
+#import "spaces.h"
 static EventHotKeyRef pushKey, stopKey, approveKey;
 static BOOL keysHeld[4];
 static void performShortcut(UInt32 number, BOOL pressed) {
@@ -390,6 +391,13 @@ static BOOL displayPinned(void) { return working || streaming || waitingForFrame
         if (final) [self caption:@"请以“助手”开头，唤醒后才会发送转写和画面。"];
         return;
     }
+    if (final && self.screen.active && self.screen.scene && !self.screen.frame &&
+        !IsSecureEventInputEnabled() && [self.screen scopeCurrent] && [self.screen displayCurrent]) {
+        turnDisplay=self.screen.display;
+        waitForFreshFrame(text,uptime()+1.5);
+        [self caption:@"正在获取当前画面…"];
+        return;
+    }
     if (!self.screen.active || !self.screen.frame || ![self.screen scopeCurrent] || ![self.screen displayCurrent]) {
         if (final) { AIR_STAGE("screen-not-ready"); }
         if (final) [self caption:self.screen.needsPermission ?
@@ -439,7 +447,7 @@ static BOOL displayPinned(void) { return working || streaming || waitingForFrame
     if (NSApp.currentEvent.type==NSEventTypeRightMouseUp) { [self stopTask:nil]; return; }
     NSMenu *menu = [NSMenu new];
     NSString *audio = self.voice.active ? @"正在听" : @"麦克风已关闭";
-    NSString *visual = self.screen.active ? (self.screen.appOnly ? @"仅聚焦应用" : @"显示器全屏") : @"画面关闭";
+    NSString *visual = self.screen.active ? @"显示器全屏" : @"画面关闭";
     [menu addItemWithTitle:[NSString stringWithFormat:@"%@ · %@",audio,visual] action:NULL keyEquivalent:@""];
     [menu addItemWithTitle:self.voice.diagnostic action:NULL keyEquivalent:@""];
     NSString *problem=self.screen.problem ?: self.liveError;
@@ -472,7 +480,7 @@ static BOOL displayPinned(void) { return working || streaming || waitingForFrame
         if (!self.motion && !self.trash) [self place];
         return;
     }
-    if ((working || streaming || waitingForFrame) && !self.trash) [self takeOver];
+    if (type==NSEventTypeKeyDown && (working || streaming || waitingForFrame) && !self.trash) [self takeOver];
 }
 
 - (void)takeOver {
@@ -481,7 +489,7 @@ static BOOL displayPinned(void) { return working || streaming || waitingForFrame
     NSArray *history=completedSteps.copy;
     BOOL mayResume=speechFinal && history.count && history.count<6 && !pendingStep && !panel.trash;
     CGDirectDisplayID display=turnDisplay;
-    abortTurn(mayResume ? @"已接管 · 20 秒内可从菜单继续" : @"已接管，任务取消。");
+    abortTurn(mayResume ? @"检测到键盘输入 · 20 秒内可从菜单继续" : @"检测到键盘输入，任务已停止");
     if (mayResume) {
         heldDisplay=display;
         heldStamp=panel.screen.newest;
@@ -588,13 +596,14 @@ static BOOL displayPinned(void) { return working || streaming || waitingForFrame
     self.discard=YES;
     self.triggerMode=1;
     self.screen = [AirScreen new];
-    self.screen.appOnly=YES;
 #if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
-    [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification
-        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
-            (void)n;
-            if (panel.screen.active && panel.screen.appOnly) [panel.screen sample];
-        }];
+    for (NSNotificationName name in @[NSWorkspaceDidActivateApplicationNotification,NSWorkspaceActiveSpaceDidChangeNotification]) {
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:name object:nil
+            queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+                (void)n;
+                [panel.screen sceneChanged];
+            }];
+    }
 #endif
     self.screen.report = ^(NSString *status) {
         if (panel.screen.needsPermission) { AIR_STAGE("missing-capture-permission"); }
@@ -603,19 +612,20 @@ static BOOL displayPinned(void) { return working || streaming || waitingForFrame
     self.voice.update = ^(NSString *text, AirStage stage) { [panel recognize:text stage:stage]; };
     [self indicator];
 #if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
-    if (!self.noMic) [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskKeyDown|NSEventMaskLeftMouseDown|
-        NSEventMaskRightMouseDown|NSEventMaskOtherMouseDown|NSEventMaskLeftMouseDragged|
-        NSEventMaskRightMouseDragged|NSEventMaskOtherMouseDragged|NSEventMaskScrollWheel|NSEventMaskMouseMoved handler:^(NSEvent *event) {
-        if (event.type==NSEventTypeKeyDown && event.keyCode==kVK_Escape &&
-            event.CGEvent && CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUnixProcessID)!=getpid()) {
+    if (!self.noMic) [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskKeyDown|NSEventMaskMouseMoved handler:^(NSEvent *event) {
+        if (event.type==NSEventTypeMouseMoved) {
+            [panel handlePointerOrKey:event.type];
+            return;
+        }
+        if (!manualKey(kCGEventKeyDown,event.CGEvent)) return;
+        if (event.keyCode==kVK_Escape) {
             if (!event.isARepeat && !preferences.window.visible) {
                 performShortcut(2,YES);
                 performShortcut(2,NO);
             }
             return;
         }
-        if (event.CGEvent && CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUnixProcessID)!=getpid())
-            [panel handlePointerOrKey:event.type];
+        [panel handlePointerOrKey:event.type];
     }];
 #endif
     NSTimer *timer = [NSTimer timerWithTimeInterval:0.08 repeats:YES block:^(NSTimer *t) {
@@ -744,16 +754,7 @@ void air_render(const char *mode, const char *text, bool idle, bool locked) {
         NSString *next=uptime()<followupUntil && [panel.response hasPrefix:@"模型判断 · "] ? followup : nil;
         timing("final_to_result",finalSpeechAt);
         invalidateTurn();
-        if (next) {
-            followup=next;
-            waitingForFrame=YES;
-            followupStamp=mach_absolute_time();
-            followupPID=NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
-            followupUntil=MIN(followupUntil,uptime()+2);
-#if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
-            [panel.screen sample];
-#endif
-        }
+        if (next) waitForFreshFrame(next,MIN(followupUntil,uptime()+2));
     }
     if (panel.configured && !panel.trash && !preferences.window.visible) [panel caption:panel.response];
     if (locked) [panel caption:@"已锁定 · 菜单栏可解锁"];

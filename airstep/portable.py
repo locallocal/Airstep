@@ -13,53 +13,48 @@ from .computer import Computer, PLACES
 from .desktop import foreground, capabilities
 from .planning import Action
 
-# Fixed script, no user text or model output. Encode the primary display in memory.
-WINDOWS = """
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-$r = [Windows.Forms.Screen]::PrimaryScreen.Bounds
-$b = New-Object Drawing.Bitmap($r.Width,$r.Height)
-$g = [Drawing.Graphics]::FromImage($b)
-$g.CopyFromScreen($r.Location,[Drawing.Point]::Empty,$r.Size)
-$scale = [Math]::Min(1,1280/[Math]::Max($r.Width,$r.Height))
-$t = New-Object Drawing.Bitmap($b,[int]($r.Width*$scale),[int]($r.Height*$scale))
-$m = New-Object IO.MemoryStream
-$t.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg)
-[Console]::Write([Convert]::ToBase64String($m.ToArray()))
-"""
 
-
-def x11():
-    # Isolate GTK initialization and native memory in a short-lived child.
+def x11_init():
     gtk = c.CDLL("libgtk-3.so.0")
     if not gtk.gtk_init_check(None,None):
         raise RuntimeError
+    gtk.gdk_pixbuf_get_from_window.restype = c.c_void_p
+    gtk.gdk_pixbuf_scale_simple.restype = c.c_void_p
+    return gtk
+
+
+def x11(gtk):
     root = gtk.gdk_get_default_root_window
     root.restype = c.c_void_p
     window = c.c_void_p(root())
-    width, height = gtk.gdk_window_get_width(window), gtk.gdk_window_get_height(window)
-    if not window or min(width,height)<=0 or max(width,height)>16384:
+    if not window:
         raise RuntimeError
-    gtk.gdk_pixbuf_get_from_window.restype = c.c_void_p
+    width, height = gtk.gdk_window_get_width(window), gtk.gdk_window_get_height(window)
+    if min(width,height)<=0 or max(width,height)>16384:
+        raise RuntimeError
     pixels = c.c_void_p(gtk.gdk_pixbuf_get_from_window(window,0,0,width,height))
     if not pixels:
         raise RuntimeError
     scale = min(1,1280/max(width,height))
-    gtk.gdk_pixbuf_scale_simple.restype = c.c_void_p
-    scaled = c.c_void_p(gtk.gdk_pixbuf_scale_simple(pixels,int(width*scale),int(height*scale),2))
+    scaled = c.c_void_p(gtk.gdk_pixbuf_scale_simple(pixels,max(1,int(width*scale)),max(1,int(height*scale)),2))
     buf, length = c.c_void_p(), c.c_size_t()
-    if not scaled or not gtk.gdk_pixbuf_save_to_buffer(scaled,c.byref(buf),c.byref(length),
-                                                        b"jpeg",None,b"quality",b"70",None):
-        raise RuntimeError
-    return base64.b64encode(c.string_at(buf,length.value))
+    try:
+        if not scaled or not gtk.gdk_pixbuf_save_to_buffer(scaled,c.byref(buf),c.byref(length),
+                                                            b"jpeg",None,b"quality",b"70",None):
+            raise RuntimeError
+        return base64.b64encode(c.string_at(buf,length.value))
+    finally:
+        if buf:
+            gtk.g_free(buf)
+        if scaled:
+            gtk.g_object_unref(scaled)
+        gtk.g_object_unref(pixels)
 
 
 def capture(system):
-    if system == "Windows":
-        path = Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
-        args = [str(path),"-NoProfile","-NonInteractive","-Command",WINDOWS]
-    else:
-        args = [sys.executable,"-B","-m","airstep.portable","--frame"]
+    if system != "Linux":
+        raise ValueError("无法连接屏幕采集服务。")
+    args = [sys.executable,"-B","-m","airstep.portable","--frame"]
     return subprocess.check_output(args, timeout=6, stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)).decode("ascii")
 
@@ -101,6 +96,20 @@ def launch(system, verb, value):
         subprocess.Popen(["/usr/bin/xdg-open",target],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 
 
+def native_input(backend):
+    if backend=="win32":
+        from .windows_input import WindowsInput
+        return WindowsInput()
+    if backend=="xorg":
+        try:
+            from .linux_input import LinuxInput
+            return LinuxInput()
+        except (ImportError, ValueError, OSError):
+            # Other existing desktop actions can still work without AT-SPI.
+            return None
+    return None
+
+
 def execute(session, model, goal, generation):
     system = platform.system()
     info = capabilities()
@@ -114,44 +123,107 @@ def execute(session, model, goal, generation):
         cancel = session.active = threading.Event()
 
     def check():
-        if cancel.is_set() or time.monotonic()>turn.deadline:
-            raise ValueError("用户已接管或任务已超时。")
+        if cancel.is_set():
+            raise ValueError("键盘接管或任务已停止。")
+        if time.monotonic()>turn.deadline:
+            raise ValueError("任务已超时。")
+
+    engine = None
+
+    def snapshot():
+        guard()
+        image = engine.capture(guard) if engine else capture(system)
+        guard()
+        return image
+
+    def guard():
+        check()
+        if not target or foreground(system)!=target:
+            raise ValueError("前台窗口已改变，停止输入。")
+        send(None)
 
     try:
         with session.arm(cancel, direct=True) as send:
+            engine = native_input(info["backend"])
             old = None
+            verified = False
+            previous_target = None
+            completed = []
+            refreshes = 0
             while True:
                 check()
                 target = foreground(system)
-                frame = capture(system)
+                if verified and previous_target != target:
+                    raise ValueError("输入后前台窗口已改变。")
+                focus = engine.observe(target,guard) if engine else "unknown"
+                if verified and focus != "text":
+                    raise ValueError("核对画面前输入焦点已变化。")
+                if focus=="protected":
+                    raise ValueError("受保护的输入控件，任务已取消。")
+                frame = snapshot()
                 end = time.monotonic()+3
-                while frame==old and time.monotonic()<end:
+                while not verified and frame==old and time.monotonic()<end:
                     if cancel.wait(.075):
                         check()
-                    frame = capture(system)
+                    frame = snapshot()
                 check()
                 if not target or foreground(system)!=target:
                     raise ValueError("前台窗口已改变。")
-                result = turn.decide(frame)
+                result = turn.decide(frame,focus,input_verified=verified)
+                verified=False
                 check()
                 if "reply" in result:
                     return result
                 verb, value = result["step"].split(" ",1)
-                if frame!=capture(system) or foreground(system)!=target:
-                    raise ValueError("画面或窗口已变，已停止。")
+                # A bound editor is rechecked natively just before insertion.
+                # For unbound proposals discard stale coordinates and plan again.
+                if (verb!="type" or not engine) and frame!=snapshot():
+                    if not engine or refreshes>=2:
+                        raise ValueError("画面已变化，无法核对目标。")
+                    check()
+                    fresh = Computer(model, goal, system)
+                    fresh.deadline = turn.deadline
+                    if completed:
+                        fresh.resume(completed)
+                    turn = fresh
+                    refreshes += 1
+                    old = None
+                    continue
+                guard()
                 check()
-                if verb in ("scroll","key"):
+                if verb in ("focus","type"):
+                    if not engine:
+                        raise ValueError("系统输入接口不可用，请检查桌面辅助功能和 AT-SPI 服务。")
+                    guard()
+                    engine.perform(verb,value,guard)
+                    guard()
+                    previous_target=target
+                    verified=True
+                elif verb in ("scroll","key"):
                     send(Action("press" if verb=="key" else verb,value))
                 else:
                     send(None)  # recheck listeners and modifiers before the system call
                     launch(system,verb,value)
+                completed.append(result["step"])
                 old = frame
-                cancel.wait(.08)
+                if not verified:
+                    cancel.wait(.08)
     finally:
         with session.lock:
             if session.active is cancel:
                 session.active = None
+        if engine:
+            engine.close()
 
 
-if __name__=="__main__" and sys.argv[1:]==["--frame"] and os.getenv("AIRSTEP_DESKTOP_CONTROL")=="1":
-    sys.stdout.buffer.write(x11())
+if __name__=="__main__" and os.getenv("AIRSTEP_DESKTOP_CONTROL")=="1":
+    if sys.argv[1:]==["--frame"]:
+        sys.stdout.buffer.write(x11(x11_init()))
+    elif sys.argv[1:]==["--frames"]:
+        gtk = x11_init()
+        print("ready", flush=True)
+        for line in sys.stdin:
+            if line.strip() != "capture":
+                break
+            sys.stdout.buffer.write(x11(gtk)+b"\n")
+            sys.stdout.buffer.flush()

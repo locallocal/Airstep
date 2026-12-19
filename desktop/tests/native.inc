@@ -80,10 +80,12 @@ __block double started = 0;
         }
         [preferences.tabs[0] performClick:nil];
         [preferences.images performClick:nil];
-        NSCAssert(!preferences.images.state && !preferences.scope.enabled,@"scope lock");
+        NSCAssert(!preferences.images.state && !preferences.ready,@"consent lock");
         [preferences.images performClick:nil];
-        NSCAssert(preferences.scope.enabled,@"scope unlock");
-        NSCAssert(panel.screen.appOnly && preferences.scope.indexOfSelectedItem==0,@"default private scope");
+        NSCAssert(preferences.images.state && preferences.ready,@"full display consent");
+        NSCAssert(![preferences respondsToSelector:NSSelectorFromString(@"scope")],@"no scope selector");
+        NSCAssert(![panel respondsToSelector:NSSelectorFromString(@"showSpaces:")] &&
+                  ![panel respondsToSelector:NSSelectorFromString(@"selectSpace:")],@"no fullscreen picker");
         puts("PASS AppKit tabs, themes, local preset and privacy switches");
         [preferences.provider selectItemAtIndex:3];
         [preferences select:nil];
@@ -180,7 +182,7 @@ __block double started = 0;
     }
     if (stage==43 && preferences.window.visible && preferences.unlinked && !preferences.busy) {
         NSCAssert(!preferences.images.enabled && !preferences.consent.state && !preferences.images.state &&
-            !preferences.scope.enabled && !preferences.detach.enabled && !panel.voice.active,@"disconnect locks capture");
+            !preferences.detach.enabled && !panel.voice.active,@"disconnect locks capture");
         sampleView(preferences.body,@"disconnected.png");
         NSString *port=NSProcessInfo.processInfo.environment[@"AIRSTEP_TEST_PROBE_PORT"];
         if (port) {
@@ -248,12 +250,28 @@ __block double started = 0;
         observe(NULL,kCGEventMouseMoved,movement,NULL);
         [panel handlePointerOrKey:NSEventTypeMouseMoved];
         NSCAssert(displayPinned() && working && !handoff.cancelled,@"motion must not interrupt pending input");
-        observe(NULL,kCGEventScrollWheel,movement,NULL);
-        NSCAssert(handoff.cancelled,@"manual wheel cancels pending input");
+        CGEventType ignored[]={kCGEventScrollWheel,kCGEventLeftMouseDown,kCGEventLeftMouseDragged,
+            kCGEventRightMouseDown,kCGEventOtherMouseUp,kCGEventFlagsChanged,kCGEventKeyUp};
+        for (NSUInteger i=0;i<sizeof ignored/sizeof ignored[0];i++) observe(NULL,ignored[i],movement,NULL);
+        [panel handlePointerOrKey:NSEventTypeLeftMouseDown];
+        [panel handlePointerOrKey:NSEventTypeRightMouseDragged];
+        [panel handlePointerOrKey:NSEventTypeScrollWheel];
+        NSCAssert(working && !handoff.cancelled,@"mouse activity and key releases never cancel");
+        CGEventRef key=CGEventCreateKeyboardEvent(NULL,kVK_ANSI_L,true);
+        CGEventSetIntegerValueField(key,kCGEventSourceUnixProcessID,0);
+        CGEventSetIntegerValueField(key,kCGEventSourceUserData,eventStamp());
+        observe(NULL,kCGEventKeyDown,key,NULL);
+        NSCAssert(!handoff.cancelled,@"our own tagged keyboard event");
+        CFRelease(key);
+        key=CGEventCreateKeyboardEvent(NULL,kVK_ANSI_L,true);
+        CGEventSetIntegerValueField(key,kCGEventSourceUnixProcessID,0);
+        observe(NULL,kCGEventKeyDown,key,NULL);
+        NSCAssert(handoff.cancelled && [inputFailure containsString:@"键盘输入"],@"manual keyboard interruption");
+        CFRelease(key);
         CFRelease(movement);
         invalidateTurn();
         NSCAssert(!displayPinned(),@"display follows pointer again after completion");
-        puts("PASS synthetic mouse movement ignored by task and input monitors, manual wheel cancels");
+        puts("PASS synthetic motion, click, drag, wheel, modifiers and tagged key ignored, manual key interrupts");
         performShortcut(2,YES); performShortcut(2,YES); performShortcut(2,NO);
         NSCAssert(!panel.locked, @"holding stop must not lock");
         performShortcut(2,YES); performShortcut(2,NO);
@@ -349,9 +367,27 @@ __block double started = 0;
         fields[3]=NSNull.null;
         fields[5]=NSNull.null;
         NSCAssert(!locationField(fields,@"win") && !locationField(nil,@"win"),@"no known address label");
-        NSCAssert(wholeAddress(@"",CFRangeMake(0,0)) &&
-            wholeAddress(@"abc",CFRangeMake(0,3)) && !wholeAddress(@"abc",CFRangeMake(1,2)) &&
-            !wholeAddress(nil,CFRangeMake(0,0)),@"no unselected address overwrite");
+        fields[1]=@"AXComboBox";
+        [fields addObject:@"Search or enter URL"];
+        NSCAssert(locationField(fields,@"win") && browserContainer(@"AXGroup") &&
+            !browserContainer(@"AXWebArea") && !browserContainer(@"AXSheet"),@"native omnibox only");
+        AirEdit *caret=AirEdit.new,*unknown=AirEdit.new;
+        caret.window=unknown.window=@"window"; caret.field=unknown.field=@"field";
+        caret.before=unknown.before=@"existing"; caret.selection=NSMakeRange(2,0);
+        unknown.selection=NSMakeRange(NSNotFound,0);
+        NSCAssert(!editMatches(caret,unknown),@"ordinary text selection remains bound");
+        caret.address=unknown.address=YES;
+        NSCAssert(editMatches(caret,unknown),@"address replacement is independent of selected range");
+        unknown.before=@"changed";
+        NSCAssert(!editMatches(caret,unknown),@"changed content stays protected");
+        for (NSNumber *code in @[@(kVK_ANSI_L),@(kVK_ANSI_A),@(kVK_ANSI_V)]) {
+            CGEventRef down=CGEventCreateKeyboardEvent(NULL,code.intValue,true);
+            CGEventRef up=CGEventCreateKeyboardEvent(NULL,code.intValue,false);
+            shortcutFlags(down,up,kCGEventFlagMaskCommand);
+            NSCAssert(CGEventGetFlags(down)==kCGEventFlagMaskCommand && CGEventGetFlags(up)==0,@"release shortcut modifiers");
+            CFRelease(down); CFRelease(up);
+        }
+        puts("PASS native address recognition, optional address selection and protected web content");
         working=panel.voice.active=YES;
         simulatedFile=fixtureFile(10);
         air_perform("trash ");
@@ -409,6 +445,11 @@ __block double started = 0;
         NSCAssert(!candidate,@"reverted frame cannot verify");
         fixtureFrame(9);
         NSCAssert(candidate,@"subsequent change must be observed");
+        double readyAt=settleAt;
+        fixtureFrame(5);
+        fixtureFrame(7);
+        NSCAssert(candidate && settleAt==readyAt && [candidate isEqual:panel.screen.last],
+            @"continuous animation must replace the frame without resetting the deadline");
         invalidateTurn();
         NSCAssert(!panel.screen.frameChanged && !candidate && !feedbackWake,@"cancel invalidates timer and callback");
         puts("PASS frame-driven feedback rejects stale frames, reverts and cancellation");
@@ -431,6 +472,22 @@ __block double started = 0;
         checkFollowup();
         NSCAssert(working && !waitingForFrame && [spoken isEqual:@"搜索太空新闻"],@"wait for new frame");
         invalidateTurn();
+        panel.handled=NO;
+        [panel.screen sceneChanged];
+        [panel recognize:@"在框中输入测试" stage:Final];
+        NSCAssert(waitingForFrame && !working,@"speech during Space transition");
+        [panel.screen sceneChanged];
+        fixtureFrame(5);
+        checkFollowup();
+        NSCAssert(!waitingForFrame && !working,@"do not retarget queued speech to another Space");
+        panel.handled=NO;
+        [panel.screen sceneChanged];
+        [panel recognize:@"在框中输入海洋" stage:Final];
+        fixtureFrame(7);
+        checkFollowup();
+        NSCAssert(working && !waitingForFrame && [spoken isEqual:@"在框中输入海洋"],@"use new Space directly");
+        invalidateTurn();
+        puts("PASS fullscreen picker absent, fresh frame after Space transition and cancellation on second switch");
         followup=@"助手，测试";
         waitingForFrame=YES;
         invalidateTurn();
@@ -459,7 +516,10 @@ __block double started = 0;
     }
     if (stage>=2 && stage<=5 && working) {
         [panel handlePointerOrKey:NSEventTypeMouseMoved];
-        NSCAssert(working,@"pointer travel during the multistep task");
+        [panel handlePointerOrKey:NSEventTypeLeftMouseDown];
+        [panel handlePointerOrKey:NSEventTypeLeftMouseDragged];
+        [panel handlePointerOrKey:NSEventTypeScrollWheel];
+        NSCAssert(working,@"pointer activity during the multistep task");
     }
     if (stage==1) {
         fixtureFrame(1);
@@ -486,7 +546,7 @@ __block double started = 0;
             puts("PASS partial -> model -> first navigation before final -> extended final");
         }
         if (trials==2) {
-            [panel handlePointerOrKey:NSEventTypeLeftMouseDown];
+            [panel handlePointerOrKey:NSEventTypeKeyDown];
             NSCAssert(heldGoal && !working,@"takeover must stop");
             fixtureFrame(3);
             [panel continueTask:nil];
@@ -505,8 +565,52 @@ __block double started = 0;
         printf("fixture trial=%d to_dispatch=%.2f to_verdict=%.2f ms\n",++trials,
             1000*(firstActionAt-started),1000*(uptime()-started));
         if (trials<30) { stage=1; return; }
-        [test invalidate];
         puts("PASS synthetic transcript -> JPEG -> Rust -> loopback model fixture -> 4 simulated actions and 5 distinct frames -> verdict");
+        stage=7;
+    } else if (stage==7) {
+        fixtureFrame(1);
+        panel.handled=NO;
+        [panel recognize:@"在文本框输入海洋 42" stage:Final];
+        stage=8;
+    } else if (stage==8 && sentAt && !sceneRefreshes && panel.screen.newest==observedStamp) {
+        fixtureFrame(9); // Form moved while the first focus proposal was in flight.
+    } else if (stage==8 && simulatedDirect==trials*3+1) {
+        fprintf(stderr,"fixture re-observations=%lu, driver=%d, completed=%lu\n",sceneRefreshes,simulatedKind,completedSteps.count);
+        NSCAssert(sceneRefreshes==1 && simulatedKind==8 && [completedSteps.lastObject isEqual:@"focus 500,477"],
+                  @"only the refreshed focus proposal may execute");
+        inputVerified=YES; // Simulate an OS receipt and a new frame with identical pixels.
+        fixtureFrame(9);
+        stage=9;
+    } else if (stage==9 && simulatedDirect==trials*3+2) {
+        NSCAssert(simulatedKind==5 && [simulatedText isEqual:@"海洋 42"],@"expected literal input");
+        inputVerified=YES;
+        fixtureFrame(2);
+        stage=10;
+    } else if (stage==10 && panel.idle) {
+        NSCAssert([panel.response containsString:@"模型判断"],@"missing input verification");
+        puts("PASS simulated stale focus discarded, new streamed frame, identical JPEG with receipt, literal text, fresh verdict");
+        NSCAssert(appMatch(@"Orion Browser",@"orion browser")==2 &&
+            appMatch(@"Orion Browser",@"Browser")==1 && !appMatch(@"Orion Browser",@"Brow"),@"running app lookup");
+        stage=11;
+    } else if (stage==11) {
+        fixtureFrame(1);
+        panel.handled=NO;
+        [panel recognize:@"查看 Orion 和 Atlas 两个全屏应用" stage:Final];
+        stage=12;
+    } else if (stage==12 && completedSteps.count==1) {
+        NSCAssert([completedSteps.lastObject isEqual:@"switch Orion"],@"switch first");
+        [panel.screen sceneChanged];
+        fixtureFrame(5);
+        stage=13;
+    } else if (stage==13 && completedSteps.count==2) {
+        NSCAssert([completedSteps.lastObject isEqual:@"switch Atlas"],@"switch second");
+        [panel.screen sceneChanged];
+        fixtureFrame(9);
+        stage=14;
+    } else if (stage==14 && panel.idle) {
+        NSCAssert([panel.response containsString:@"模型判断"],@"missing verification across Spaces");
+        [test invalidate];
+        puts("PASS simulated two fullscreen apps, separate frames and model verification");
         [panel quit:nil];
     }
 }];

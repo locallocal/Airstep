@@ -12,6 +12,7 @@ static NSUInteger lookupID;
 @end
 static void pointTo(AirMatch *match) { (void)match; }
 static void forgetTarget(void) { lookupID++; }
+static BOOL displayPinned(void) { return YES; }
 #import "../src/screen.h"
 
 static void emit(AirFrames *sink, uint64_t stamp, uint8_t level, SCFrameStatus status) API_AVAILABLE(macos(14.0)) {
@@ -66,9 +67,16 @@ int main(void) {
             drain();
             NSCAssert(reports==1 && !screen.before, @"post-action change");
             emit(sink,7,255,SCFrameStatusComplete);
+            [screen sceneChanged];
+            drain();
+            NSCAssert(!screen.frame && !screen.last && changes==3,@"Space transition revokes queued frames");
+            emit(sink,mach_absolute_time(),33,SCFrameStatusComplete);
+            drain();
+            NSCAssert(screen.frame && changes==4,@"new Space can deliver a fresh frame");
+            emit(sink,mach_absolute_time(),44,SCFrameStatusComplete);
             [screen stop];
             drain();
-            NSCAssert(!screen.frame && !screen.last && reports==1 && changes==3, @"no resurrection");
+            NSCAssert(!screen.frame && !screen.last && reports==1 && changes==4, @"no resurrection");
             puts("PASS: newest complete frame only, stale frame rejected, change verified, stop revokes queued delivery");
             return 0;
         }

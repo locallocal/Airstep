@@ -16,7 +16,9 @@ Use compact JSON. Give a brief visible cue as evidence in the user's language.
 Prefer the fewest safe actions. Skip navigation or focus changes already confirmed by
 the current screenshot and focus. Never skip verification. On subsequent calls
 check the previous action against the previous and current screenshots. Set verified to true
-only when the previous action visibly succeeded. On the first call use false. If it failed, is
+only when the previous action visibly succeeded. inputVerified=true means the OS
+confirmed focus or text in the same field. A caret may be invisible. Check the target
+against the image, stop on any discrepancy. On the first call use false. If it failed, is
 unsafe or ambiguous, use stop. If the goal is visibly met use done. Otherwise choose ONE
 necessary action. Never repeat an action that failed. A question is answered via done.
 A partial goal is still being spoken. If partial=true and there is an unambiguous,
@@ -30,9 +32,18 @@ open: browser/home/desktop/documents/downloads/pictures/music/videos/application
 website: exact public domain or HTTPS path from user; no credentials, ports, query or fragment
 scroll: -3 down, 3 up (1 to 5 lines with sign)
 key: tab/up/down/left/right/page_up/page_down
-Mac only: location: empty value, focus the frontmost default browser's address bar.
+focus: "x,y" (two integers 0..999, top-left 0,0, bottom-right 999,999) at the center
+of a visible editable field on the image. Focus only, never click arbitrary content.
+type: exact substring from the user's goal, no Return. Only when focus=text or address.
+If focus is unknown or browser, first request focus (or location on Mac for the address
+bar), then wait for confirmed focus. Never submit ordinary fields or overwrite their selections.
+With focus=address, type replaces the browser address directly. No prior selection needed.
+Operate directly on the visible app, even when it is fullscreen. Do not switch to it again.
+Mac only: switch: name of one running app explicitly named in the goal. Bring it to
+the front, including across fullscreen Spaces. To inspect multiple apps, switch one
+at a time and verify each new screen. Do not guess an app name from screen content.
+location: empty value, focus the frontmost browser's address bar.
 enter: empty value, only submit a query just typed into the confirmed browser address bar.
-type: exact substring from user into currently focused ordinary text field, no Return;
 click: exact visible navigation button title (search, back, forward, home, help, previous/next page or Chinese equivalent);
 find: visible text to highlight; trash: empty value, only if explicitly asked to trash the selected Finder file, manual confirmation required.
 done or stop: empty value. Do not claim success without evidence. Use stop for non-requests."""
@@ -66,6 +77,8 @@ def validate(obj, task, system):
             or not all(isinstance(obj[k], str) and obj[k].isprintable() for k in ("action", "value", "evidence"))):
         raise ValueError("模型动作格式无效。")
     verb, value, evidence = (obj[key].strip() for key in ("action","value","evidence"))
+    if verb=="type" and value!=obj["value"]:
+        raise ValueError("输入内容含有无法保留的首尾空白。")
     if not evidence or len(evidence)>180 or len(value)>256:
         raise ValueError("缺少可见证据或参数过长。")
     if verb in ("done","stop") and not value:
@@ -84,8 +97,14 @@ def validate(obj, task, system):
         return verb,""
     if (verb=="scroll" and re.fullmatch("-?[1-5]",value)) or (verb=="key" and value in KEYS):
         return verb,value
-    if system=="Darwin" and value:
+    if system in ("Darwin","Linux","Windows") and value:
+        if verb=="focus" and re.fullmatch(r"[0-9]{1,3},[0-9]{1,3}",value):
+            return verb,",".join(str(int(n)) for n in value.split(","))
         if verb=="type" and value in task and not DELETE.search(value):
+            return verb,value
+    if system=="Darwin" and value:
+        if (verb=="switch" and len(value)<=80 and value.casefold() in task.casefold()
+                and not re.search(r"[/\\:|]",value)):
             return verb,value
         if verb in ("find","click") and len(value)<=60 and not (DANGER.search(value) or DELETE.search(value)):
             return verb,value
@@ -102,11 +121,13 @@ class Computer:
         self.model, self.goal, self.system = model, goal, system
         self.deadline = time.monotonic()+90
         self.previous = self.digest = None
+        self.previous_frame = 0
         self.history = []
         self.timings = []
         self.identity = object()
         self.resumed = False
         self.prior = set()
+        self.dispatched = set()
         self.provisional = False
 
     def resume(self, steps):
@@ -120,7 +141,7 @@ class Computer:
                 value=PLACES[int(value)]
             if verb=="url":
                 verb="website"
-            if verb not in ("open","website","scroll","key","location","click","type","enter"):
+            if verb not in ("open","website","switch","scroll","key","location","focus","click","type","enter"):
                 raise ValueError("该动作不可恢复。")
             obj=dict(action=verb,value=value,evidence="history",verified=True)
             wire=validate(obj,self.goal,self.system)
@@ -137,7 +158,7 @@ class Computer:
         self.goal = goal
         self.provisional = False
 
-    def decide(self, jpeg, focus="unknown", partial=False, *, ticket=None, frame=0, captured=0):
+    def decide(self, jpeg, focus="unknown", partial=False, *, ticket=None, frame=0, captured=0, input_verified=False):
         if type(frame) is not int or frame<0 or type(captured) not in (int,float):
             raise ValueError("画面编号无效。")
         if type(partial) is not bool or (partial and self.history):
@@ -149,14 +170,23 @@ class Computer:
         if not raw.startswith(b"\xff\xd8") or not raw.endswith(b"\xff\xd9"):
             raise ValueError("无效的 JPEG 画面。")
         digest = hashlib.sha256(raw).digest()
-        if digest == self.digest:
+        # Only a native read-back on a new observation can attest a caret-only change.
+        confirmed = (input_verified is True and bool(self.history) and
+                     self.history[-1][0] in ("focus","location","type") and focus in ("text","address"))
+        if self.previous_frame and frame<=self.previous_frame:
+            raise ValueError("画面编号未更新，已停止。")
+        if digest == self.digest and not confirmed:
             raise ValueError("画面未变化，无法验证。")
         if time.monotonic()>self.deadline:
             raise ValueError("任务已过期。")
         if focus not in ("address","browser","text","unknown"):
             raise ValueError("无效的焦点状态。")
+        if self.history and self.history[-1][0]=="focus" and focus not in ("address","text"):
+            raise ValueError("未确认目标输入框获得焦点。")
+        if self.history and self.history[-1][0]=="location" and focus!="address":
+            raise ValueError("地址栏尚未获得焦点，未输入。")
         detail = json.dumps({"goal":self.goal,"partial":partial,"resumed":self.resumed,"platform":self.system,
-                             "focus":focus,"executed":self.history}, ensure_ascii=False, separators=(",",":"))
+                             "focus":focus,"executed":self.history, **({"inputVerified":True} if confirmed else {})}, ensure_ascii=False, separators=(",",":"))
         session = hasattr(type(self.model), "decide_desktop")
         # Stateful sessions already have the prior observation. Avoid a second
         # full-size data URL allocation for it on every step.
@@ -197,16 +227,23 @@ class Computer:
         verb, value = validate(obj,self.goal,self.system)
         if (verb,value) in self.prior or (self.resumed and verb in ("enter","trash")):
             raise ValueError("恢复时不能重放旧动作或直接提交。")
-        self.resumed=False
+        if verb=="type" and focus not in ("text","address"):
+            raise ValueError("没有已确认的可编辑焦点，未输入。")
+        if verb=="location" and focus not in ("browser","text","address"):
+            raise ValueError("尚未识别到浏览器窗口。")
         if verb=="enter" and (focus!="address" or not self.history or self.history[-1][0]!="type"):
             raise ValueError("没有可核对的地址栏输入。")
         if self.history and verb != "stop" and not obj["verified"]:
             raise ValueError("模型未确认上一步，已停止。")
         if verb in ("done","stop"):
             return {"reply":("模型判断 · " if verb=="done" else "已停止 · ")+value}
-        if len(self.history)>=6 or (self.history and verb not in ("scroll","key")
-                and [obj["action"],obj["value"]] in self.history):
+        # Compare validated wire values so padding or zeroes cannot replay a step.
+        if len(self.history)>=6 or (verb,value) in self.dispatched:
             raise ValueError("检测到重复操作或超出六步限制。")
+        self.resumed=False
+        if verb not in ("scroll","key"):
+            self.dispatched.add((verb,value))
         self.history.append([obj["action"],obj["value"]])
+        self.previous_frame=frame
         self.previous, self.digest = None if session else current, digest
         return {"step":verb+" "+value}
