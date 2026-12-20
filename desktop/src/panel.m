@@ -754,11 +754,16 @@ void air_render(const char *mode, const char *text, bool idle, bool locked) {
             else if ([panel.response containsString:@"服务端已打断"]) { AIR_STAGE("live-interrupted"); }
             else if ([panel.response containsString:@"字段无效"]) { AIR_STAGE("invalid-fields"); }
             else { AIR_STAGE("live-error"); }
-        } else if ([panel.response hasPrefix:@"模型判断 · "]) { AIR_STAGE("model-finished"); }
+        } else if ([panel.response hasPrefix:@"仅回答，未操作 · "]) { AIR_STAGE("answer-only"); }
+        else if ([panel.response hasPrefix:@"模型判断 · "]) { AIR_STAGE("model-finished"); }
         else if ([panel.response hasPrefix:@"模型未确认"]) { AIR_STAGE("unverified"); }
         else if ([panel.response hasPrefix:@"没有可核对的地址栏"]) { AIR_STAGE("missing-address"); }
         else if ([panel.response hasPrefix:@"实时决策超时"]) { AIR_STAGE("decision-timeout"); }
-        else if ([panel.response hasPrefix:@"已停止 · "]) { AIR_STAGE("model-declined"); }
+        else if ([panel.response hasPrefix:@"已停止 · "]) {
+            AIR_STAGE("model-declined");
+            if ([panel.mode containsString:@"GPT-Live"] && !completedSteps.count && !stop)
+                panel.liveError=@"GPT-Live · 模型选择停止，未执行动作。";
+        }
         else { AIR_STAGE("model-stopped"); }
         NSString *next=uptime()<followupUntil && [panel.response hasPrefix:@"模型判断 · "] ? followup : nil;
         timing("final_to_result",finalSpeechAt);

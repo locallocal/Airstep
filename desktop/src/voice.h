@@ -21,6 +21,12 @@ static double endpointDelay(double quiet) {
     if (quiet<0 || quiet>.75) return .42;
     return MAX(.20,.42-quiet);
 }
+// A fan or steady room noise can keep lastSound moving indefinitely. A
+// stable partial may end audio input, but only the recognizer can finalize it.
+static double remainingEndpointDelay(double quiet, double stable) {
+    if (quiet<0 || quiet>=.42 || stable>=1.5) return 0;
+    return MAX(.01,MIN(.42-quiet,1.5-stable));
+}
 static void observeLevel(AirLevel *meter, AVAudioPCMBuffer *buf, uint64_t stamp) {
     float *const *samples = buf.floatChannelData;
     if (!samples || !buf.frameLength) return;
@@ -46,7 +52,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
 @property (strong) AVAudioEngine *engine;
 @property (strong) AirLevel *level;
 @property (copy) NSString *health;
-@property double listeningSince, speechStart;
+@property double listeningSince, speechStart, lastRevisionAt;
 @property (strong) SFSpeechRecognizer *recognizer;
 @property (strong) SFSpeechAudioBufferRecognitionRequest *request;
 @property (strong) SFSpeechRecognitionTask *task;
@@ -138,10 +144,15 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
 }
 
 - (void)endIfQuiet {
-    double quiet = [self quietSeconds];
-    if (quiet>=0 && quiet<.42)
-        self.silence = [self after:MAX(.01,.42-quiet) run:^{ [self endIfQuiet]; }];
-    else [self finishAudio];
+    if (!self.request || self.singleShot || !self.partial.length) return;
+    double stable = NSProcessInfo.processInfo.systemUptime-self.lastRevisionAt;
+    double delay = remainingEndpointDelay([self quietSeconds],stable);
+    if (delay>0) {
+        self.silence = [self after:delay run:^{ [self endIfQuiet]; }];
+    } else {
+        if (stable>=1.5) { AIR_STAGE("voice-stable-end"); }
+        [self finishAudio];
+    }
 }
 
 - (void)transcript:(NSString *)text final:(BOOL)final token:(NSUInteger)token {
@@ -157,6 +168,7 @@ typedef NS_ENUM(NSInteger, AirStage) { Preparing, Listening, Partial, Final, Fau
         self.failures = 0;
         self.health = @"已收到语音，正在识别";
         self.partial = text;
+        self.lastRevisionAt = NSProcessInfo.processInfo.systemUptime;
         [self.silence invalidate];
         self.update(text,Partial);
         if (token != self.serial) return;
