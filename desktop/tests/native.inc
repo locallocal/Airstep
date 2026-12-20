@@ -327,6 +327,29 @@ __block double started = 0;
                   endpointDelay(0)==.42 && endpointDelay(.30)==.20 &&
                   fabs(endpointDelay(.12)-.30)<.001,@"quiet time and transcript timers overlap");
         puts("PASS silence overlap, minimum transcript wait and missing meter fallback");
+        NSCAssert(remainingEndpointDelay(.01,1.50)==0 &&
+                  remainingEndpointDelay(.01,.10)>.39 &&
+                  remainingEndpointDelay(.43,.10)==0,@"bounded noisy endpoint");
+        AirVoice *noisy=[AirVoice new];
+        noisy.active=YES;
+        noisy.request=[SFSpeechAudioBufferRecognitionRequest new];
+        noisy.level=meter;
+        __block int finals=0;
+        noisy.update=^(NSString *text,AirStage s){ (void)text; if (s==Final) finals++; };
+        [noisy transcript:@"打开" final:NO token:noisy.serial];
+        noisy.lastRevisionAt=uptime()-2;
+        [noisy transcript:@"打开浏览器" final:NO token:noisy.serial];
+        NSCAssert(uptime()-noisy.lastRevisionAt<.2,@"a correction restarts the timer");
+        noisy.lastRevisionAt=uptime()-2;
+        noisy.singleShot=YES;
+        [noisy endIfQuiet];
+        NSCAssert(noisy.request,@"push to talk waits for release");
+        noisy.singleShot=NO;
+        observeLevel(meter,pcm,mach_absolute_time());
+        [noisy endIfQuiet];
+        NSCAssert(!noisy.request && !finals && noisy.deadline,@"finish noisy audio without faking a final");
+        [noisy stop];
+        puts("PASS continuous sound, stable short transcript, correction and manual release");
         BOOL originalTheme=ceramic;
         for (int theme=0;theme<2;theme++) {
             ceramic=theme==1;
@@ -562,6 +585,9 @@ __block double started = 0;
         } else {
             [panel recognize:@"打开浏览器，给我搜索太空新闻" stage:Final];
             [panel recognize:@"打开浏览器" stage:Final];
+            // A new background frame arrives while the launch proposal is
+            // pending. The launch destination has no screen coordinates.
+            if (trials==3) fixtureFrame(9);
         }
         stage=2;
     } else if (stage==2 && trials==1 && speculative && !speechFinal && sentAt && uptime()-sentAt>.045) {
@@ -569,6 +595,10 @@ __block double started = 0;
         puts("PASS final revision submitted without waiting for old response");
     } else if (stage==2 && simulatedOpenCount>trials && completedSteps.count) {
         NSCAssert(simulatedOpenCount==trials+1 && simulatedPlace==7 && !simulatedURL, @"only model browser request");
+        if (trials==3) {
+            NSCAssert(!sceneRefreshes,@"background change must not invalidate an app launch");
+            puts("PASS simulated background change during model-selected launch");
+        }
         if (!trials) {
             NSCAssert(!speechFinal && earlySent,@"must dispatch before final");
             [panel recognize:@"打开浏览器，给我搜索太空新闻" stage:Final];

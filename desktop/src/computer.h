@@ -139,7 +139,9 @@ static BOOL sameContext(void) {
 // existing field. The driver still compares field, selection and value
 // immediately before writing, and rechecks the exact query before Return.
 static BOOL stillBound(NSString *step) {
-    if ([step hasPrefix:@"switch "]) return YES;
+    // Launch Services resolves the validated destination without using any
+    // pixels. Keep sameContext(), but don't replan these steps on animation.
+    if ([step hasPrefix:@"switch "] || [step hasPrefix:@"open "] || [step hasPrefix:@"url "]) return YES;
     if (!observedWindow) return NO;
     if ([step hasPrefix:@"focus "]) {
         NSArray<NSString *> *xy=[[step substringFromIndex:6] componentsSeparatedByString:@","];

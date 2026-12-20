@@ -1,6 +1,9 @@
 """Offline GPT-Live protocol and control checks. No capture, keychain or network."""
+import io
 import json
 import os
+import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -9,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
 from airstep.computer import Computer
-from airstep.gpt_live import GPTLive, MODEL, PLANNER, setup, output_text
+from airstep.gpt_live import GPTLive, MODEL, PLANNER, setup, output_text, api_connection
 from airstep.server import Server
 from tests.test_computer import frame, proposal
 from tests.test_live_models import PCM
@@ -55,9 +58,52 @@ def result(action, *args):
     return reply(dict(status="completed",output=[dict(type="message",content=[part])]))
 
 
+class ProxyTests(unittest.TestCase):
+    def setUp(self):
+        for name,value in [("getproxies_macosx_sysconf",{"https":"http://127.0.0.1:12345"}),
+                           ("proxy_bypass_macosx_sysconf",False)]:
+            ctx=patch("airstep.gpt_live.request."+name,return_value=value,create=True)
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+    def test_connect_before_credentials_and_tls_to_openai(self):
+        proxy,secure=Mock(),Mock()
+        proxy.makefile.return_value=io.BytesIO(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        conn=api_connection()
+        self.addCleanup(conn.close)
+        self.assertTrue(conn._context.check_hostname)
+        self.assertEqual(conn._context.verify_mode,ssl.CERT_REQUIRED)
+        with patch.object(conn,"_create_connection",return_value=proxy) as dial, \
+             patch.object(ssl.SSLContext,"wrap_socket",return_value=secure) as tls:
+            conn.connect()
+            conn.request("POST","/v1/live/sessions",b"{}",{"Authorization":"Bearer fixture"})
+        self.assertEqual(dial.call_args.args[0],("127.0.0.1",12345))
+        plain=b"".join(c.args[0] for c in proxy.sendall.call_args_list)
+        self.assertTrue(plain.startswith(b"CONNECT api.openai.com:443 "))
+        self.assertNotIn(b"fixture",plain)
+        self.assertEqual(tls.call_args.kwargs["server_hostname"],"api.openai.com")
+        encrypted=b"".join(c.args[0] for c in secure.sendall.call_args_list)
+        self.assertIn(b"Host: api.openai.com",encrypted)
+        self.assertIn(b"Authorization: Bearer fixture",encrypted)
+
+    def test_exclusions_and_absent_proxy(self):
+        with patch("airstep.gpt_live.request.proxy_bypass_macosx_sysconf",return_value=True):
+            self.assertEqual(api_connection().host,"api.openai.com")
+        with patch("airstep.gpt_live.request.getproxies_macosx_sysconf",return_value={}):
+            self.assertEqual(api_connection().host,"api.openai.com")
+
+    def test_invalid_proxy_no_leak_or_direct_fallback(self):
+        for proxy in ("http://name:PRIVATE@localhost:88","socks5://localhost","http://localhost:bad"):
+            with patch("airstep.gpt_live.request.getproxies_macosx_sysconf",return_value={"https":proxy}):
+                with self.assertRaisesRegex(ValueError,"代理") as err:
+                    api_connection()
+                self.assertNotIn("PRIVATE",str(err.exception))
+
+
 class LiveTests(unittest.TestCase):
     def setUp(self):
         for ctx in (patch("airstep.realtime.sys.platform","darwin"),
+                    patch("airstep.gpt_live.request.getproxies_macosx_sysconf",return_value={},create=True),
                     patch.dict(os.environ,{"AIRSTEP_VISION":"fixture","OPENAI_API_KEY":""})):
             ctx.start()
             self.addCleanup(ctx.stop)
@@ -113,6 +159,16 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(setup_body["transport"],{"type":"webrtc","sdp":OFFER})
         self.assertEqual(first["model"],PLANNER)
         self.assertFalse(first["store"])
+        def choices(body):
+            fmt=body["text"]["format"]
+            self.assertTrue(fmt["strict"])
+            self.assertFalse(fmt["schema"]["additionalProperties"])
+            return fmt["schema"]["properties"]["action"]["enum"]
+        self.assertNotIn("done",choices(first))
+        self.assertNotIn("done",first["instructions"])
+        self.assertIn("open",choices(first))
+        self.assertIn("done",choices(last))
+        self.assertNotIn("answer",choices(last))
         content=last["input"][0]["content"]
         task=json.loads(content[0]["text"])
         self.assertEqual((task["goal"],task["liveTranscriptHint"]),("打开浏览器","voice"))
@@ -121,6 +177,33 @@ class LiveTests(unittest.TestCase):
         self.assertIsNone(m.stamp())
         self.assertTrue(ticket[0].closed.wait(3))
         self.assertIsNone(ticket[0].previous)
+
+    def test_no_success_without_execution_even_if_model_claims_success(self):
+        for verified in (False,True):
+            self.http.getresponse.side_effect=[reply(ANSWER,201),result("done","",verified)]
+            m=self.begin()
+            turn=Computer(m,"打开浏览器","Darwin")
+            with self.assertRaisesRegex(ValueError,"尚未执行"):
+                turn.decide(frame(1),ticket=m.stamp())
+            self.assertFalse(turn.history)
+        self.assertEqual(self.http.request.call_count,4)
+
+    def test_only_answer_for_question_and_no_fallback_for_stop(self):
+        for goal,action,label in [("现在是什么画面","answer","仅回答，未操作"),
+                                  ("打开浏览器","stop","已停止")]:
+            self.http.getresponse.side_effect=[reply(ANSWER,201),result(action)]
+            m=self.begin()
+            reply_data=Computer(m,goal,"Darwin").decide(frame(1),ticket=m.stamp())
+            self.assertTrue(reply_data["reply"].startswith(label))
+            self.assertNotIn("step",reply_data)
+
+    def test_partial_keeps_restricted_actions_and_wait(self):
+        self.http.getresponse.side_effect=[reply(ANSWER,201),result("wait")]
+        m=self.begin()
+        turn=Computer(m,"打开一个","Darwin")
+        self.assertEqual(turn.decide(frame(1),partial=True,ticket=m.stamp()),{"step":"wait -"})
+        schema=json.loads(self.http.request.call_args.args[2])["text"]["format"]["schema"]
+        self.assertEqual(set(schema["properties"]["action"]["enum"]),{"open","location","scroll","wait","stop"})
 
     def test_wrong_session_or_delegation(self):
         for mode in ("wrong","responses"):
@@ -181,6 +264,25 @@ class LiveTests(unittest.TestCase):
             Computer(m,"打开浏览器","Darwin").decide(frame(1),ticket=m.stamp())
         self.assertNotIn("PRIVATE",str(error.exception))
         self.assertEqual(self.http.request.call_count,1)
+
+    def test_distinguish_api_stage_and_quota(self):
+        self.http.getresponse.side_effect=[reply(ANSWER,201),reply({"error":{
+            "code":"credit_balance_exhausted","message":"PRIVATE"}},429)]
+        m=self.begin()
+        with self.assertRaisesRegex(ValueError,"桌面决策 HTTP 429.*额度不足") as err:
+            Computer(m,"打开浏览器","Darwin").decide(frame(1),ticket=m.stamp())
+        self.assertNotIn("PRIVATE",str(err.exception))
+        self.assertEqual(self.http.request.call_count,2)
+
+    def test_connect_timeout_before_upload(self):
+        self.http.sock=None
+        self.http.connect.side_effect=socket.timeout("PRIVATE")
+        m=self.begin()
+        with self.assertRaisesRegex(ValueError,"建立会话 HTTPS 超时") as err:
+            Computer(m,"打开浏览器","Darwin").decide(frame(1),ticket=m.stamp())
+        self.assertNotIn("PRIVATE",str(err.exception))
+        self.http.request.assert_not_called()
+        self.http.connect.assert_called_once()
 
     def test_require_video_and_complete_decision(self):
         with self.assertRaises(ValueError):
