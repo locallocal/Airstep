@@ -53,8 +53,8 @@ class Server(ThreadingHTTPServer):
         if set(data) not in (fields, fields | {"provider", "images", "consent"}):
             raise ValueError("服务设置不完整。")
         kind = data.get("provider", "local")
-        live = ("realtime","gemini-live","gemini-duplex","qwen-live","doubao-live","minicpm-live","minicpm-video")
-        if (credential or preflight) and kind not in ("openai","realtime","gemini-live","gemini-duplex","qwen-live","doubao-live","anthropic","gemini","qwen","openrouter","custom"):
+        live = ("realtime","openai-live","gemini-live","gemini-duplex","qwen-live","doubao-live","minicpm-live","minicpm-video")
+        if (credential or preflight) and kind not in ("openai","realtime","openai-live","gemini-live","gemini-duplex","qwen-live","doubao-live","anthropic","gemini","qwen","openrouter","custom"):
             raise ValueError("所选服务不接收 API Key。")
         if kind == "local":
             planner = endpoint(data["modelPort"], data["model"])

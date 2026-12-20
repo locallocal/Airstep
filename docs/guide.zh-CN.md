@@ -16,7 +16,7 @@ Mac 先从菜单栏阶梯图标 退出旧版，再打开 Airstep.app。小表情
 
 顶部 Airbar 可拖动，在“执行与护栏”内可切换为精简标识。引导模式只提示下一步或标记支持的目标。本机听写支持按住 Control + Option + 空格说话，需快捷键注册成功。点击红键可停止任务并暂停监听。系统允许全局监听键盘时，按 Esc 停止，一秒内连按两次锁定。
 
-**API Key** 可直接在“模型与服务”中填写并保存到 macOS 钥匙串、Windows 凭据管理器或 Linux Secret Service。留空复用，填写新值替换。OpenAI 与 OpenAI Realtime 共用一条，Gemini 与两个 Gemini Live 选项共用一条。千问实时版按北京业务空间分别保存。无需在终端设置 `OPENAI_API_KEY`。重启后从 Mac 菜单栏选择“恢复监听”、在 Windows 面板按 Ctrl+R 或从 Linux 托盘恢复。仅在应用设置或恢复监听时核对配置并按需读取密钥。Linux 需要已有的 libsecret 和可用的桌面密钥服务。
+**API Key** 可直接在“模型与服务”中填写并保存到 macOS 钥匙串、Windows 凭据管理器或 Linux Secret Service。留空复用，填写新值替换。Mac 上 OpenAI、OpenAI Realtime 和 GPT-Live 1.2 共用一条。GPT-Live 需要 Live 和 Responses 两项服务权限。Gemini 与两个 Gemini Live 选项共用一条。千问实时版按北京业务空间分别保存。无需在终端设置 `OPENAI_API_KEY`。重启后从 Mac 菜单栏选择“恢复监听”、在 Windows 面板按 Ctrl+R 或从 Linux 托盘恢复。仅在应用设置或恢复监听时核对配置并按需读取密钥。Linux 需要已有的 libsecret 和可用的桌面密钥服务。
 
 Mac 可根据中间转写提前执行一次受限导航。改口会撤销尚未派发的旧建议。输入、提交和删除仍等完整转写。选择[实时模型](live-models.md)并单独同意后，触发后会向所选服务发送麦克风原声（含最多 0.6 秒前置音频）、转写及连续变化的全屏图片，可能计费。可勾选“只发送决策图”关闭后台送图，仍会发送原声和每步决策图。已在一台 Mac 上用 Gemini Live 中文语音打开浏览器，详情及限制见[验收记录](live-models.md)。详见[密钥、调度和验收记录](streaming-0.7.md)和[上一版记录](native-streaming.md)。
 

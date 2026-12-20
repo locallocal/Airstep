@@ -34,7 +34,7 @@ open build/desktop/Airstep.app --args --settings
 ## 使用前须知
 
 - Mac 的**屏幕共享**使用鼠标所在显示器的全屏画面，切换空间后跟随更新。触发任务后，转写和全屏画面可能发送给所选模型，包括其他可见窗口。开启监听后默认直接说话。旁人说话也可能发送给模型、触发操作并计费。Mac 可在设置中改用唤醒词或按住说话。请避开敏感画面。
-- Mac 的**[实时模型](docs/live-models.md)**可选 Gemini Live 和 Duplex、千问 Omni、豆包 Seed、本机 MiniCPM-o 及 OpenAI Realtime。单独同意后会发送麦克风原声，包含触发前最多 0.6 秒的音频。Airstep 保持静音。Codex 只接收转写和图片。
+- Mac 的**[实时模型](docs/live-models.md)**可选 Gemini Live 和 Duplex、千问 Omni、豆包 Seed、本机 MiniCPM-o、OpenAI Realtime 和 GPT-Live 1.2。GPT-Live 每步桌面决策另行调用 GPT-5.4 mini，单独计费。单独同意后会发送麦克风原声，包含触发前最多 0.6 秒的音频。Airstep 保持静音。Codex 只接收转写和图片。
 - **普通操作无需确认。** 将访达中选定的单个符合条件的文件移到废纸篓，默认需要在 15 秒内手动确认。停止无法撤回已发出的操作。
 
 如需输入文字并预览操作，可运行 `python3 -m airstep --open`。独立网页端、各平台设置及测试方法见[使用指南](docs/guide.zh-CN.md)。

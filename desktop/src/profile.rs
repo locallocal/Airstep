@@ -35,7 +35,7 @@ impl Profile {
         if form.split('|').count()!=9 { return Err(invalid()); }
         let mut profile=Self::parse(form).ok_or_else(invalid)?;
         let f:Vec<_>=profile.fields.split('|').collect();
-        let live=matches!(f[0],"realtime"|"gemini-live"|"gemini-duplex"|"doubao-live"|"qwen-live"|"minicpm-live"|"minicpm-video");
+        let live=matches!(f[0],"realtime"|"openai-live"|"gemini-live"|"gemini-duplex"|"doubao-live"|"qwen-live"|"minicpm-live"|"minicpm-video");
         let valid_scope=match f[0] {
             "local"|"codex"|"minicpm-live"|"minicpm-video" => scope.is_empty(),
             provider => crate::vault::account(provider,scope).is_ok(),

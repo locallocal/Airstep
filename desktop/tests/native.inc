@@ -136,6 +136,28 @@ __block double started = 0;
                   @"shared OpenAI vault entry and decision pictures only");
         puts("PASS Realtime shares OpenAI key in simulated vault, separate consent, optional stream disabled");
         panel.send(Full,NULL);
+        stage=60;
+        return;
+    }
+    if (stage==60 && preferences.window.visible) {
+        [preferences.provider selectItemAtIndex:[preferences.ids indexOfObject:@"openai-live"]];
+        [preferences select:nil];
+        NSCAssert(!preferences.model.enabled && [preferences.model.stringValue isEqual:@"gpt-live-1.2"] &&
+            !preferences.audio.state && !preferences.consent.state && !preferences.images.state &&
+            preferences.audio.enabled && !preferences.apiKey.hidden,@"GPT-Live requires fresh consent");
+        sampleView(preferences.body,@"openai-live.png");
+        [preferences.consent performClick:nil];
+        [preferences.images performClick:nil];
+        [preferences.audio performClick:nil];
+        [preferences.save performClick:nil];
+        stage=61;
+        return;
+    }
+    if (stage==61 && !preferences.window.visible) {
+        NSCAssert(liveMode(panel.mode) && [panel.mode containsString:@"GPT-Live"] &&
+            !panel.voice.active && !panel.screen.active && panel.external,@"GPT-Live saves paused");
+        puts("PASS GPT-Live 1.2, new consent, reused simulated OpenAI key and paused capture");
+        panel.send(Full,NULL);
         stage=30;
         return;
     }
@@ -492,6 +514,13 @@ __block double started = 0;
         waitingForFrame=YES;
         invalidateTurn();
         NSCAssert(!waitingForFrame && !followup,@"stop invalidates queued speech");
+        panel.mode=@"Computer Use · GPT-Live 1.2";
+        panel.handled=NO;
+        fixtureFrame(8);
+        [panel recognize:@"搜索太空新闻" stage:Final];
+        NSCAssert(!working && !streaming && [panel.liveError containsString:@"原声"],@"no audio for queued transcript");
+        panel.liveError=nil;
+        puts("PASS GPT-Live avoids a billed session for a queued transcript without voice");
         panel.mode=mode;
         panel.external=[mode containsString:@"外部"] || [mode containsString:@"本机网关"];
         puts("PASS direct external follow-up, optional wake mode, fresh frame and cancellation");

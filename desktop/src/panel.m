@@ -360,9 +360,8 @@ static BOOL displayPinned(void) { return working || streaming || waitingForFrame
                     observeFrame(spoken);
             };
             if (final) latest();
-            // A revised Gemini request needs a fresh socket. Revoke once
-            // and stream the rest of the utterance until the final transcript.
-            else if ([self.mode containsString:@"Gemini Live"]) return;
+            // Revoke once and keep streaming the revised utterance until final.
+            else if ([self.mode containsString:@"Gemini Live"] || [self.mode containsString:@"GPT-Live"]) return;
             else dispatch_after(dispatch_time(DISPATCH_TIME_NOW,140*NSEC_PER_MSEC),dispatch_get_main_queue(),latest);
         } else if (final && waitForFinal) observeFrame(spoken);
         return;
@@ -410,6 +409,13 @@ static BOOL displayPinned(void) { return working || streaming || waitingForFrame
         spoken = text;
     }
     self.liveError=nil;
+    // A queued transcript (including a delayed Space switch) has no retained
+    // audio. Don't open a billed Live session that cannot delegate a request.
+    if (final && !streaming && !lead.length && [self.mode containsString:@"GPT-Live"]) {
+        self.liveError=@"GPT-Live · 没有保留这句原声，请重新说一次。";
+        [self caption:self.liveError];
+        return;
+    }
     if (!streaming) rememberScrollAnchor();
     beginMedia(final);
     if (liveMode(self.mode) && !streaming) {
@@ -733,7 +739,10 @@ void air_render(const char *mode, const char *text, bool idle, bool locked) {
     if (stop || (changed && panel.configured)) [panel pause];
     if (stop && preferences.busy) [preferences fail:@"配置被中断，请重新打开设置核对。"];
     if (idle && working) {
-        if ([panel.response hasPrefix:@"Gemini Live · "]) {
+        if ([panel.response hasPrefix:@"GPT-Live · "]) {
+            panel.liveError=panel.response;
+            AIR_STAGE("gpt-live-error");
+        } else if ([panel.response hasPrefix:@"Gemini Live · "]) {
             panel.liveError=panel.response;
             if ([panel.response containsString:@"预付额度已耗尽"]) { AIR_STAGE("prepaid-exhausted"); }
             else if ([panel.response containsString:@"1011"]) { AIR_STAGE("live-1011"); }

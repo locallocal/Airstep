@@ -126,12 +126,14 @@ static void refreshViews(NSView *view) {
     } else {
         labelAt(@"API Key",40,323,90,technical(13),muted());
         box(NSMakeRect(133,315,351,36),7,well(),edge());
-        NSString *detail = @[@"",@"",@"api.openai.com",@"api.openai.com",@"api.anthropic.com",
+        NSString *detail = [self.service isEqual:@"openai-live"] ? @"api.openai.com · WebRTC + Responses" :
+            @[@"",@"",@"api.openai.com",@"api.openai.com",@"api.anthropic.com",
             @"generativelanguage.googleapis.com",@"dashscope-intl.aliyuncs.com",@"openrouter.ai",
             @"AIRSTEP_API_BASE · 请核实自定义地址",@"generativelanguage.googleapis.com",
             @"generativelanguage.googleapis.com",@"cn-beijing.maas.aliyuncs.com",@"openspeech.bytedance.com"][self.provider.indexOfSelectedItem];
         labelAt(detail,40,359,450,technical(12),amber());
-        NSString *hint=[self.service hasPrefix:@"gemini"] ? @"Gemini 系列共用钥匙串密钥。静音期间也可能计费。" :
+        NSString *hint=[self.service isEqual:@"openai-live"] ? @"共用 OpenAI 密钥。Live 与 GPT-5.4 mini 分别计费。" :
+            [self.service hasPrefix:@"gemini"] ? @"Gemini 系列共用钥匙串密钥。静音期间也可能计费。" :
             [self.service isEqual:@"qwen-live"] ? @"按北京业务空间保存密钥。仅填写 ID，不含域名。" :
             [@[@"openai",@"realtime"] containsObject:self.service] ? @"OpenAI 与 Realtime 共用钥匙串密钥，调用可能计费。" :
             @"密钥保存在 Mac 钥匙串中，调用可能计费。";
@@ -266,12 +268,12 @@ static void refreshViews(NSView *view) {
     self.routes.firstObject.tag=0;
     self.routes.lastObject.tag=1;
     self.ids=@[@"local",@"codex",@"realtime",@"openai",@"anthropic",@"gemini",@"qwen",@"openrouter",@"custom",
-        @"gemini-live",@"gemini-duplex",@"qwen-live",@"doubao-live",@"minicpm-live",@"minicpm-video"];
+        @"gemini-live",@"gemini-duplex",@"qwen-live",@"doubao-live",@"minicpm-live",@"minicpm-video",@"openai-live"];
     self.provider=[self menu:@[@"本机视觉服务",@"Codex CLI",@"OpenAI Realtime · 实时音画",
         @"OpenAI",@"Anthropic",@"Google Gemini",@"通义千问 · 国际",@"OpenRouter",@"自定义兼容服务",
         @"Google Gemini Live · 实时音画",@"Google Gemini Live Duplex · 实时音画",
         @"千问 Qwen3.8 Omni Flash Realtime · 北京",@"豆包 Seed Realtime · 实时音画",
-        @"MiniCPM-o 4.5 · 本机多模态会话",@"MiniCPM-o 4.5 · 本机视频流"] at:NSMakeRect(133,225,351,36) name:@"模型服务"];
+        @"MiniCPM-o 4.5 · 本机多模态会话",@"MiniCPM-o 4.5 · 本机视频流",@"OpenAI GPT-Live 1.2 · 实时音画"] at:NSMakeRect(133,225,351,36) name:@"模型服务"];
     self.provider.action=@selector(select:);
     self.model=[self field:@"模型名称" rect:NSMakeRect(143,279,331,21) secret:NO];
     self.port=[self field:@"本机端口" rect:NSMakeRect(246,324,90,21) secret:NO];
@@ -458,7 +460,7 @@ static void refreshViews(NSView *view) {
     self.apiKey.stringValue=@"";
     self.apiKey.placeholderString=@"留空复用钥匙串密钥，填写新值替换";
     self.port.stringValue=@""; self.port.placeholderString=@"端口";
-    NSDictionary *names=@{@"realtime":@"gpt-realtime-2.1",@"gemini-live":@"gemini-live-1",
+    NSDictionary *names=@{@"openai-live":@"gpt-live-1.2",@"realtime":@"gpt-realtime-2.1",@"gemini-live":@"gemini-live-1",
         @"gemini-duplex":@"gemini-live-duplex-1",@"doubao-live":@"Doubao-Seed-Realtime-1.0",
         @"minicpm-live":@"MiniCPM-o 4.5",@"minicpm-video":@"MiniCPM-o 4.5"};
     self.model.enabled=!names[self.service];

@@ -284,6 +284,12 @@ fn dispatch(event: Option<Event>) {
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().skip(1).filter(|s| s != "--show" && s != "--settings" && s != "--no-mic" && s != "--no-screen").collect();
     #[cfg(target_os = "macos")]
+    if args == ["--live-peer-stdio"] {
+        extern "C" { fn air_peer(source: *const std::os::raw::c_char) -> i32; }
+        let source=std::ffi::CString::new(include_str!("live_peer.js")).unwrap();
+        std::process::exit(unsafe { air_peer(source.as_ptr()) });
+    }
+    #[cfg(target_os = "macos")]
     if args.len()==1 && matches!(args[0].as_str(), "--realtime-stdio" | "--gemini-live-stdio" |
         "--gemini-duplex-stdio" | "--qwen-live-stdio" | "--doubao-live-stdio" | "--minicpm-live-stdio" | "--minicpm-video-stdio") {
         extern "C" { fn air_realtime(kind: *const std::os::raw::c_char) -> i32; }

@@ -57,7 +57,7 @@ static void acceptPCM(NSData *data) {
     }
 }
 static BOOL liveMode(NSString *mode) {
-    return [mode containsString:@"Realtime"] || [mode containsString:@"Gemini Live"];
+    return [mode containsString:@"Realtime"] || [mode containsString:@"Gemini Live"] || [mode containsString:@"GPT-Live"];
 }
 static void beginMedia(BOOL final) {
     if (!liveMode(panel.mode)) return;

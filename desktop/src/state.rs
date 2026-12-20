@@ -86,6 +86,7 @@ impl State {
                 let provider = text.trim_end_matches("+vision");
                 self.external = provider!="local";
                 self.mode = match text {
+                    "openai-live+vision" => "Computer Use · GPT-Live 1.2",
                     "realtime+vision" => "Computer Use · Realtime",
                     "gemini-live+vision" => "Computer Use · Gemini Live",
                     "gemini-duplex+vision" => "Computer Use · Gemini Live Duplex",
@@ -302,7 +303,7 @@ impl State {
                 Some(request)
             }
             Media(data) if !self.save_failed && !self.prefs.needs_restore && matches!(self.phase,Idle|Running|Asking) &&
-                (self.mode.contains("Realtime") || self.mode.contains("Gemini Live") || (self.external && data=="warm")) && data.len()<=2_010_000 &&
+                (self.mode.contains("Realtime") || self.mode.contains("Gemini Live") || self.mode.contains("GPT-Live") || (self.external && data=="warm")) && data.len()<=2_010_000 &&
                 !data.chars().any(char::is_control) => Some(format!("media\t{}\t{data}",self.profile)),
             _=>None,
         }
@@ -331,7 +332,7 @@ mod tests {
     #[test]
     fn all_live_modes_gate_media_and_revoke_pending_steps() {
         let now=Instant::now();
-        for provider in ["realtime","gemini-live","gemini-duplex","qwen-live","doubao-live","minicpm-live","minicpm-video"] {
+        for provider in ["realtime","openai-live","gemini-live","gemini-duplex","qwen-live","doubao-live","minicpm-live","minicpm-video"] {
             let mut s=State::new();
             s.receive(&format!("service\t0\t7:{provider}+vision"),now);
             assert!(s.external);
