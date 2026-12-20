@@ -23,7 +23,8 @@ static void emit(int k, const char *msg) {
 static double now = 10;
 static double uptime(void) { return now; }
 @interface Fixture : NSObject
-@property BOOL active;
+@property BOOL active, busy;
+@property NSUInteger generation, scene;
 @property(strong) id frame;
 @property(strong) NSData *last;
 @property double time;
@@ -34,6 +35,7 @@ static double uptime(void) { return now; }
 @property void (*send)(int, const char *);
 @end
 @implementation Fixture
+- (void)sample {}
 - (BOOL)scopeCurrent { return YES; }
 - (void)stopTask:(id)sender { abort(); }
 @end
@@ -104,6 +106,15 @@ int main(void) {
         assert(count==5);
         endMedia();
         decisionPicturesOnly=NO;
+        show(10); beginMedia(NO); videoTick(); drain();
+        int base=count;
+        for (int i=0;i<8;i++) {
+            now+=.6; show(35+i*23); videoTick(); show(44+i*23); drain();
+            assert(count==base+i+1);
+        }
+        now+=.6; show(10); videoTick(); panel.screen.scene++; show(16); drain();
+        assert(count==base+8);
+        endMedia();
         for (int trial=0;trial<30;trial++) {
             button=CGRectZero;
             show(10); beginMedia(NO); videoTick(); drain();
@@ -136,4 +147,4 @@ with tempfile.TemporaryDirectory() as d:
         return counts
     expected = '1 1 2 2 3 4 4 5 5'
     assert run('current') == expected
-    print('PASS decision-only suppresses background and 30 randomized synthetic button changes each emit one image')
+    print('PASS decision-only, continuous animation, Space switch revocation and 30 synthetic button changes')

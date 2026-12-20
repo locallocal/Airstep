@@ -15,7 +15,18 @@ int main(int argc, const char **argv) {
         [page lockFocus];
         box([NSColor colorWithRed:.16 green:.25 blue:.33 alpha:1],0,0,840,480);
         box(NSColor.whiteColor,40,30,760,420);
-        if ([scene isEqual:@"notes"]) {
+        if ([scene hasPrefix:@"form-"]) {
+            BOOL focused=![scene isEqual:@"form-empty"], written=[scene isEqual:@"form-written"];
+            label(@"Draft   /   New project",95,370,27);
+            label(@"Project name",96,295,22);
+            box(focused?NSColor.systemBlueColor:NSColor.lightGrayColor,95,222,650,58);
+            box(NSColor.whiteColor,98,225,644,52);
+            if (written) label(@"Ocean 42",112,236,24);
+            if (focused) box(NSColor.blackColor,written?225:110,236,2,28);
+            label(@"Notes",96,150,22);
+            box(NSColor.lightGrayColor,95,77,650,58);
+            box(NSColor.whiteColor,98,80,644,52);
+        } else if ([scene isEqual:@"notes"]) {
             label(@"Notes    |    Untitled",70,380,29);
             label(@"Meeting agenda: ocean research",70,302,23);
         } else {

@@ -15,7 +15,7 @@ pub fn valid(key: &str) -> bool {
 
 pub fn account(provider: &str, scope: &str) -> Result<String> {
     match (provider, scope) {
-        ("openai" | "realtime", "") => Ok("openai".into()),
+        ("openai" | "realtime" | "openai-live", "") => Ok("openai".into()),
         ("gemini" | "gemini-live" | "gemini-duplex", "") => Ok("gemini".into()),
         ("anthropic" | "qwen" | "openrouter" | "doubao-live", "") => Ok(provider.into()),
         ("qwen-live", hash) if hash.len()==64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
@@ -79,6 +79,7 @@ mod tests {
     #[test]
     fn isolated_accounts() {
         assert_eq!(account("openai",""),account("realtime",""));
+        assert_eq!(account("openai-live",""),account("openai",""));
         assert_eq!(account("gemini-live",""),account("gemini",""));
         assert_eq!(account("gemini-duplex",""),account("gemini",""));
         assert_ne!(account("qwen-live",&"a".repeat(64)),account("qwen-live",&"b".repeat(64)));

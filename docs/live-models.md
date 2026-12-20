@@ -8,7 +8,7 @@ Experimental macOS integration. In **模型与服务** in the menu bar, choose a
 
 1. 从菜单栏阶梯图标打开“模型与服务”。进入设置会暂停监听。保存只检查配置和本地密钥存取，不会验证远端服务。
 2. 选择下表中的选项。云端 API Key 填入安全输入框，留空复用钥匙串中的密钥。选择 MiniCPM-o 时只需端口，Airstep 不启动模型。请确认本机网关、转发和录制设置可信。
-3. 分别允许转写、所选范围画面和原声。可选“只发送决策图”来关闭后台变化帧。原声仍含触发前最多 0.6 秒的音频，决策图默认只包含鼠标所在显示器上的前台应用，也可切换到整屏。云端服务可能按用量或时间计费。避免在敏感画面上使用。
+3. 分别允许转写、全屏画面和原声。可选“只发送决策图”来关闭后台变化帧。原声仍含触发前最多 0.6 秒的音频，决策图包含任务所在显示器当前可见的全屏画面，包括其他应用窗口。云端服务可能按用量或时间计费。避免在敏感画面上使用。
 4. 点击“应用并启动监听”。默认直接说“打开浏览器”。周围人声也可能触发操作和外发。需要时可改用“唤醒词”或“按住说话”。说“停止”、右击菜单栏图标或按 Control + Option + 句点中断。重启后保留上次应用的服务和共享选择，手动选择“恢复监听”后才开始采集。
 
 | 原生选项与协议 | 所需配置 | 实现和限制 |
@@ -20,18 +20,46 @@ Experimental macOS integration. In **模型与服务** in the menu bar, choose a
 | [MiniCPM-o 4.5 本机多模态会话](https://github.com/OpenBMB/MiniCPM-o-Demo/blob/main/docs-app/content/docs/en/realtime-api/chat.md) | 已运行的本机 Realtime Gateway 端口，无 API Key | `ws://127.0.0.1:端口/v1/realtime?mode=chat`，同一任务复用连接，按步骤提交 16 kHz float32 原声、图片和文字，关闭 TTS 和思考 |
 | [MiniCPM-o 4.5 本机视频流](https://github.com/OpenBMB/MiniCPM-o-Demo/blob/main/docs-app/content/docs/en/realtime-api/video.md) | 同一本机网关，需支持 `mode=video` | 等待本机目标后初始化，每秒发送一包 float32 音频，可附 JPEG。视频输入无法逐步传入文字，每次决策重建会话，附上执行历史和前后画面。只在文本结束并回到 listen 时接受完整建议，可能比 chat 慢 |
 | [OpenAI Realtime](streaming-0.7.md) | OpenAI API Key，与普通 OpenAI 共用 | 保留 `gpt-realtime-2.1` 的 24 kHz PCM、变化帧、逐步决策图和定向取消 |
+| [OpenAI GPT-Live 1.2 · 实时音画](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live) | 与 OpenAI 共用密钥，需要 Live 和 Responses 访问权限 | `gpt-live-1.2` 接收实时原声和屏幕视频，将任务委托给客户端。每步由 `gpt-5.4-mini` 查看决策图并生成动作，分别计费 |
+
+## GPT-Live 1.2
+
+在 macOS 14+ 的“模型与服务”中选择 **OpenAI GPT-Live 1.2 · 实时音画**，同意语音转写、全屏画面和麦克风原声后应用。可留空复用已保存的 OpenAI Key。Codex 登录无法代替 API Key。保存不启动会话，选择“应用并启动监听”或恢复监听后说出指令。请等当前任务结束再说下一句。若排队时只保留了文字，应用会提示重说，避免建立没有原声的计费会话。
+
+- **传输和计费**。触发后，每个任务使用一个 [WebRTC 会话](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live)。系统 WebKit 在独立进程内将 24 kHz PCM 和授权的屏幕图像编码为 Opus 和 H.264，画布大小为 1280 × 720。无需摄像头，不播放远端声音。密钥只用于本机服务向 OpenAI 发起 HTTPS 请求。初始化会预计 15 秒语音费用，会话启动后抵扣时长费用。任务结束时请求关闭连接，异常时最长保留 95 秒。网络中断可能无法确认最终用量。
+- **桌面控制**。收到 [客户端委托](https://developers.openai.com/api/docs/guides/live-delegation) 和本机目标后，每步通过 Responses 将目标、操作记录、可用的实时转写片段和决策图发送给 [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)。后续步骤包含上一张决策图。设置 `store=false` 和 `reasoning.effort=none`。委托或字幕本身不会触发键鼠输入。改口时保留同一轮音视频，丢弃旧决策和旧图。移到废纸篓仍需用户确认。
+- **故障排查**。WebRTC 超时请检查网络是否允许实时媒体。已连接却没有收到委托时，请等本轮结束再说一次完整指令。HTTP 错误需核对同一项目的两项 API 权限和额度。不会自动重试、切换服务或用预设指令执行。
+
+### GPT-Live 离线验收
+
+| 验收项 | 方式与结果 |
+| --- | --- |
+| 原生设置与共享 | **本机通过**。Apple 芯片 Mac 的 AppKit 窗口切换到 GPT-Live，要求重新同意三项共享，复用模拟密钥，保存后保持暂停。无原声的排队转写不会启动连接。未使用真实钥匙串 |
+| 音视频与数据通道 | **本机通过**。早期应用包曾出现 ICE 协商超时和静态首帧未解码。改为音频、视频、数据通道共用一个 ICE 传输，等待协商完成，并补送最新静态帧。最终本地签名包连续 5 次通过。测试端将候选地址映射到本机接口，确认收到非零音频、成功解码视频、收到静默应答和关闭请求 |
+| 模型及动作 | **模拟通过**。本机模拟 Live 委托和 Responses 建议，校验决策图顺序、改口、停止、错误会话、缺少委托、拒绝及迟到结果。没有执行桌面动作 |
+| 真实云端与桌面 | **未验证**。没有读取真实密钥、采集麦克风或屏幕、调用 OpenAI。实际连接、委托率、中文语音、操作延迟和连续操作需有额度的项目、两项 API 权限、WebRTC 网络及用户授权的 Mac。Windows 和 Linux 尚未实现此通道 |
+
+从仓库根目录运行。最后一项使用本机编译工具生成临时 WebRTC 对端，并使用本机网络接口。无需 API Key。
+
+```sh
+python3 -B -m unittest tests.test_gpt_live -v
+desktop/local.sh run --offline --locked --features native-test -- --no-mic --no-screen
+desktop/local.sh build --offline --locked --release
+python3 -B desktop/package.py build/rust/target/release/airstep-desktop
+python3 -B desktop/tests/live_peer.py build/desktop/Airstep.app/Contents/MacOS/Airstep
+```
 
 ## 执行边界
 
 桌面指令仍来自设备端转写。实时服务不接收摄像头画面。模型产生的语音不会播放，语音片段、字幕和不完整文本不会被当作桌面动作。Gemini Duplex 和豆包在说话时发送音画，完整转写到达后才提交目标。模型先调用 `get_observation`，Airstep 用工具结果传入目标、已执行步骤和请求编号。模型调用 `propose_step` 后，只有本机提交了下一次观察，才会收到下一步目标。模型没有按顺序调用工具时任务可能超时。
 
-其他模式可在中间转写阶段请求一次受限导航。新增服务在已发出决策后改口时丢弃原连接，避免旧回复串入新任务。请求编号、当前画面、焦点、可执行动作和上一步是否成功仍由原有流程检查。移到废纸篓必须手动确认。停止会取消待处理动作，无法撤回已经送到系统的输入。未实现自动换模型或断线重放。
+其他模式可在中间转写阶段请求一次受限导航。除 GPT-Live 外，采用单任务连接的服务在已发出决策后改口时丢弃原连接，避免旧回复串入新任务。请求编号、当前画面、焦点、可执行动作和上一步是否成功仍由原有流程检查。移到废纸篓必须手动确认。停止会取消待处理动作，无法撤回已经送到系统的输入。未实现自动换模型或断线重放。
 
 ## 听得到指令但没有动作
 
 1. 设备端转写和模型决策是两个阶段。看到文字后，如果 Airbar 显示 `NO SCREEN`，请在“系统设置 → 隐私与安全性 → 录屏与系统录音”检查 Airstep 的录屏权限。缺少画面时不会把指令交给模型。系统允许后，等新画面就绪再重新说出指令。若系统提示重新打开，请退出重开，重新选择模型并确认共享。
 2. 使用“仅聚焦应用”时，请将目标应用切到前台。执行键鼠操作还要求辅助功能、输入监控和系统事件发送权限。“引导模式”只显示提示。
-3. `LIVE ERROR` 表示实时模型未能提供可用决策。在菜单栏查看错误。保存密钥不会验证模型，读取模型列表成功也不能保证 WebSocket 会话可用。检查模型访问范围、服务状态及当前网络是否支持 WebSocket。不会自动改用其他模型或重放指令。
+3. `LIVE ERROR` 表示实时模型未能提供可用决策。在菜单栏查看错误。保存密钥不会验证模型，读取模型列表成功也不能保证 WebSocket 会话可用。检查模型访问范围、服务状态和网络。GPT-Live 需要 WebRTC，其他实时服务需要 WebSocket。不会自动改用其他模型或重放指令。
 4. 本地临时签名的应用更新后，macOS 可能无法将旧授权匹配到新版本。若录屏开关已打开但应用仍提示缺少权限，先确认运行的是 `/Applications/Airstep.app`。退出应用，在系统录屏权限中移除旧的 Airstep 条目，手动添加并允许当前应用，再重新启动。无需清空其他应用的权限。参见 [Apple 对代码签名要求的说明](https://developer.apple.com/documentation/Technotes/tn3127-inside-code-signing-requirements)。
 
 ### macOS 输入授权

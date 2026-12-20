@@ -81,7 +81,8 @@ class DesktopPipe:
                     if number!=self.number or not self.busy:
                         return
                 result = turn.decide(data["jpeg"],data.get("focus","unknown"),data.get("partial",False),
-                                     ticket=ticket,frame=data.get("frame",0),captured=data.get("captureTime",0))
+                                     ticket=ticket,frame=data.get("frame",0),captured=data.get("captureTime",0),
+                                     input_verified=data.get("inputVerified",False))
             else:
                 from .portable import execute
                 result = execute(session, model, packet, generation)

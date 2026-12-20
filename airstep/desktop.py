@@ -1,4 +1,4 @@
-"""The only module that touches native input. Imported drivers are opt-in."""
+"""Native input takeover guard and pointer/navigation events. Drivers are opt-in."""
 import importlib.util
 import os
 import platform
@@ -180,12 +180,12 @@ def modifiers_down(system):
     if system == "Windows":
         import ctypes
         return any(ctypes.windll.user32.GetAsyncKeyState(k) & 0x8000
-                   for k in (1, 2, 4, 16, 17, 18, 91, 92))
+                   for k in (16, 17, 18, 91, 92))
     if system == "Linux":
         from Xlib.display import Display
         display = Display()
         try:
-            return bool(display.screen().root.query_pointer().mask & 0x1f4d)
+            return bool(display.screen().root.query_pointer().mask & 0x4d)
         finally:
             display.close()
     return True
@@ -205,13 +205,15 @@ def armed(cancel, *, pin=False, direct=False):
     if direct:
         guard.down = True
         guard.ready.set()
-    listeners = [
-        # Native voice turns ignore pointer travel. The separate F8 workflow
-        # still requires movement as evidence that monitoring is working.
-        mouse.Listener(on_move=None if direct else guard.move, on_click=guard.click,
-                       on_scroll=guard.scroll),
-        keyboard.Listener(on_press=guard.press, on_release=guard.release),
-    ]
+    options = {}
+    if direct and info["system"]=="Windows":
+        from .windows_input import event_filter
+        options["win32_event_filter"] = event_filter
+    # Only the separate F8 workflow treats mouse activity as an interruption.
+    listeners = [keyboard.Listener(on_press=guard.press, on_release=guard.release, **options)]
+    if not direct:
+        listeners.insert(0, mouse.Listener(on_move=guard.move, on_click=guard.click,
+                                           on_scroll=guard.scroll))
 
     def healthy():
         return all(item.is_alive() and item.running and getattr(item, "IS_TRUSTED", True)

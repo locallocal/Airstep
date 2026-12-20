@@ -12,6 +12,7 @@ class Fixture(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True
     calls = 0
+    stale = None
     slow = None
     corrected = None
     model_ms = 0
@@ -24,6 +25,31 @@ class Fixture(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         content = data["messages"][-1]["content"]
         goal = json.loads(content[0]["text"])
+        if goal["goal"]=="查看 Orion 和 Atlas 两个全屏应用":
+            steps = [("switch","Orion"), ("switch","Atlas"), ("done","")]
+            stage = Fixture.calls - 153
+            assert 0 <= stage < 3 and goal["executed"] == [list(s) for s in steps[:stage]]
+            if stage:
+                assert content[1] != content[2]
+            Fixture.calls += 1
+            return self.answer(*steps[stage], bool(stage))
+        if goal["goal"]=="在文本框输入海洋 42":
+            stage = Fixture.calls - 150
+            steps = [("focus","500,477"), ("type","海洋 42"), ("done","")]
+            assert 0 <= stage < len(steps)
+            assert goal["executed"] == [list(step) for step in steps[:stage]]
+            assert goal["focus"] == ("text" if stage else "unknown")
+            assert bool(goal.get("inputVerified")) == bool(stage)
+            if not stage and Fixture.stale is None:
+                Fixture.stale = content[-1]
+                time.sleep(.15)
+                return self.answer("focus", "250,250", False)
+            if not stage:
+                assert content[-1] != Fixture.stale
+            else:
+                assert (content[1]==content[2]) == (stage==1)
+            Fixture.calls += 1
+            return self.answer(*steps[stage], bool(stage))
         if goal["goal"]=="打开下载目录":
             assert goal["partial"]
             Fixture.slow=time.monotonic()
@@ -72,7 +98,7 @@ if __name__=="__main__":
                 text=True,stdout=subprocess.PIPE,timeout=60,check=True)
         finally:
             server.shutdown()
-        assert Fixture.calls==150
+        assert Fixture.calls==156
         assert 0 < Fixture.corrected-Fixture.slow < .8
         print("Simulated model delay per decision:",Fixture.model_ms,"ms")
         print("revised request arrived", round((Fixture.corrected-Fixture.slow)*1000,2),"ms after old request (held for 800 ms)")

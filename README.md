@@ -9,9 +9,11 @@
 
 > “Open the browser and search for space news.”
 
-Airstep uses a vision model to choose one action at a time and check the result on screen. On Mac, a small animated face follows your pointer and the floating Airbar shows the current request. Moving the pointer lets the task continue. Click, scroll or press a key to take over.
+Airstep uses a vision model to choose one action at a time and check the result on screen. On Mac, a small animated face follows your pointer and the floating Airbar shows the current request. Mouse activity alone does not cancel a task. Press Esc to stop.
 
 **v0.7.0 · Experimental.** Only Apple silicon Macs have had partial desktop testing. Windows and Linux adapters are unverified on their target systems. Voice control and live model connections still need end-to-end testing.
+
+For supported fields, platform limits and test evidence, see [desktop text input](docs/input-engine.md) (Chinese).
 
 ## Get started on macOS
 
@@ -31,8 +33,8 @@ open build/desktop/Airstep.app --args --settings
 
 ## Before you speak
 
-- **Screen sharing** on Mac sends the transcript and the foreground app on the pointer’s display to the selected model by default. You can opt into sharing that entire display. Speak directly once listening starts. Nearby speech can also be shared, trigger actions and incur charges. On Mac you can select a wake word or push-to-talk in settings. Keep sensitive content off screen.
-- **[Live models](docs/live-models.md)** on Mac include Gemini Live and Duplex, Qwen Omni, Doubao Seed, local MiniCPM-o and OpenAI Realtime. With separate consent they receive microphone audio, including up to 0.6 seconds before activation. Airstep stays silent. Codex receives transcripts and images only.
+- **Screen sharing** on Mac uses the entire display under the pointer, including other visible windows. Switching Spaces changes the view. Once listening is enabled, triggered tasks can send the transcript and full-display images to the chosen model. Speak directly once listening starts. Nearby speech can also be shared, trigger actions and incur charges. On Mac you can select a wake word or push-to-talk in settings. Keep sensitive content off screen.
+- **[Live models](docs/live-models.md)** on Mac include Gemini Live and Duplex, Qwen Omni, Doubao Seed, local MiniCPM-o, OpenAI Realtime and GPT-Live 1.2. GPT-Live uses a separately billed GPT-5.4 mini call for each desktop decision. With separate consent they receive microphone audio, including up to 0.6 seconds before activation. Airstep stays silent. Codex receives transcripts and images only.
 - **Ordinary actions run without confirmation.** Moving one eligible Finder file to Trash requires manual confirmation within 15 seconds by default. Stopping cannot undo an action already sent.
 
 For typed commands and a preview without desktop control, run `python3 -m airstep --open`. See the [user guide](docs/guide.md) for the separate web app, platform setup and tests.

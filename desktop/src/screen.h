@@ -1,7 +1,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <Vision/Vision.h>
 
-// Pointer display, optionally filtered to the foreground application. No microphone stream, audio capture, files,
+// Full display under the pointer, pinned for each task. No microphone stream, audio capture, files,
 // network or model transport. Retain at most one downscaled frame on main.
 static NSData *fingerprint(CGImageRef image) {
     NSMutableData *pixels = [NSMutableData dataWithLength:192*108];
@@ -26,22 +26,25 @@ static BOOL different(NSData *a, NSData *b) {
 @interface AirScreen : NSObject
 @property(strong) id frame, filter, stream, sink;
 @property uint64_t newest, actionStamp;
-@property BOOL triedStream;
+@property double restartAt;
+@property NSUInteger streamSerial, scene;
 @property(strong) NSData *last, *before;
 @property(strong) NSTimer *timer;
 @property(copy) void (^report)(NSString *);
 @property(copy) void (^frameChanged)(void);
 @property NSUInteger generation, check;
-@property BOOL active, busy, appOnly, needsPermission;
+@property BOOL active, busy, needsPermission;
 @property(copy) NSString *problem;
-@property pid_t appPID;
+
 @property CGDirectDisplayID display;
 @property double time, refresh, started;
 @property NSRect bounds;
 - (BOOL)scopeCurrent;
+- (void)sceneChanged;
 - (BOOL)displayCurrent;
 - (void)stop;
 - (void)sample;
+- (void)sampleAfterInput:(BOOL)force;
 @end
 @implementation AirScreen
 - (BOOL)displayCurrent {
@@ -55,11 +58,28 @@ static BOOL different(NSData *a, NSData *b) {
 #if defined(AIR_E2E_TEST) || defined(AIR_VIEW_TEST)
     return YES;
 #else
-    return !self.appOnly || (self.appPID>0 && self.appPID!=getpid() &&
-        self.appPID==NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
+    NSString *app=NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
+    return ![app isEqual:@"com.apple.keychainaccess"] && ![app isEqual:@"com.apple.Passwords"];
+#endif
+}
+// Keep the display stream alive across Spaces. Drop queued pre-switch
+// frames without changing the display filter or restarting the encoder.
+- (void)sceneChanged {
+    if (!self.active) return;
+    self.scene++;
+    self.frame=self.last=self.before=nil;
+    self.newest=mach_absolute_time();
+    self.time=0;
+    self.check++;
+#if !defined(AIR_VIEW_TEST) && !defined(AIR_E2E_TEST)
+    NSUInteger scene=self.scene;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,60*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if (self.active && self.scene==scene && !self.frame) [self sampleAfterInput:YES];
+    });
 #endif
 }
 - (void)endStream {
+    self.streamSerial++;
     if (@available(macOS 14.0,*)) {
         SCStream *stream = self.stream;
         self.stream = self.sink = nil;
@@ -85,21 +105,24 @@ static BOOL different(NSData *a, NSData *b) {
     }
 }
 - (void)beginStream:(SCStreamConfiguration *)config API_AVAILABLE(macos(14.0)) {
-    self.triedStream = YES;
+    self.restartAt = NSProcessInfo.processInfo.systemUptime+2;
     config.minimumFrameInterval = CMTimeMake(1,30);
     config.queueDepth = 4;
     config.pixelFormat = kCVPixelFormatType_32BGRA;
     AirFrames *sink = [AirFrames new];
     __weak AirScreen *owner = self;
-    NSUInteger generation = self.generation;
+    NSUInteger serial=++self.streamSerial;
     sink.deliver = ^(id frame, NSData *signature, uint64_t stamp) {
         AirScreen *screen = owner;
-        if (screen.generation == generation && screen.stream)
+        if (screen.streamSerial==serial && screen.stream)
             [screen accept:frame signature:signature stamp:stamp];
     };
     sink.failed = ^{
         AirScreen *screen = owner;
-        if (screen.generation == generation) [screen endStream];
+        if (screen.streamSerial==serial) {
+            [screen endStream];
+            screen.restartAt=NSProcessInfo.processInfo.systemUptime+.5;
+        }
     };
     SCStream *stream = [[SCStream alloc] initWithFilter:self.filter configuration:config delegate:sink];
     dispatch_queue_t queue = dispatch_queue_create("local.airstep.frames",DISPATCH_QUEUE_SERIAL);
@@ -115,7 +138,7 @@ static BOOL different(NSData *a, NSData *b) {
     self.check++;
     [self endStream];
     self.newest = 0;
-    self.triedStream = NO;
+    self.restartAt = 0;
     self.active = self.busy = self.needsPermission = NO;
     self.problem=nil;
     [self.timer invalidate];
@@ -162,20 +185,13 @@ static BOOL different(NSData *a, NSData *b) {
     self.report(@"画面采集已暂停 · 请检查权限或显示器，停止后恢复监听");
 }
 - (void)sample {
+    [self sampleAfterInput:NO];
+}
+- (void)sampleAfterInput:(BOOL)force {
     if (@available(macOS 14.0,*)) {
         if (!self.active) return;
         double now = NSProcessInfo.processInfo.systemUptime;
         if (!CGPreflightScreenCaptureAccess()) { [self missingAccess]; return; }
-        pid_t pid = self.appOnly ? NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier : 0;
-        if (pid!=self.appPID) {
-            self.generation++;
-            [self endStream];
-            self.triedStream=self.busy=NO;
-            self.appPID=pid;
-            self.filter=self.frame=self.last=self.before=nil;
-            self.time=0;
-            self.check++;
-        }
         if (![self scopeCurrent]) return;
         if (self.busy) {
             if (now-self.started > 7) [self unavailable];
@@ -203,7 +219,7 @@ static BOOL different(NSData *a, NSData *b) {
         if (self.display != display || !NSEqualRects(self.bounds,monitor.frame)) {
             self.generation++;
             [self endStream];
-            self.triedStream = NO;
+            self.restartAt = 0;
             self.display = display;
             self.bounds = monitor.frame;
             self.filter = self.frame = self.last = self.before = nil;
@@ -211,7 +227,7 @@ static BOOL different(NSData *a, NSData *b) {
         }
         // Idle displays may stop producing stream frames. Keep a fresh OCR
         // baseline via snapshots only when the stream is idle or unavailable.
-        if (self.stream && now - self.time < 0.58) return;
+        if (!force && self.stream && now - self.time < 0.58) return;
         NSUInteger token = self.generation;
         self.busy = YES;
         self.started = now;
@@ -225,20 +241,12 @@ static BOOL different(NSData *a, NSData *b) {
                     for (SCDisplay *d in content.displays) if (d.displayID==display) chosen=d;
                     if (!chosen || error) { [self unavailable]; return; }
                     NSMutableArray *excluded = [NSMutableArray array];
-                    SCRunningApplication *front=nil;
                     for (SCRunningApplication *app in content.applications) {
-                        if (app.processID==pid) front=app;
                         if (app.processID==getpid() || [@[@"com.apple.keychainaccess",@"com.apple.Passwords"]
                             containsObject:app.bundleIdentifier]) [excluded addObject:app];
                     }
-                    if (self.appOnly) {
-                        if (!front || [excluded containsObject:front] || ![self scopeCurrent]) return;
-                        self.filter = [[SCContentFilter alloc] initWithDisplay:chosen
-                            includingApplications:@[front] exceptingWindows:@[]];
-                    } else {
-                        self.filter = [[SCContentFilter alloc] initWithDisplay:chosen
-                            excludingApplications:excluded exceptingWindows:@[]];
-                    }
+                    self.filter = [[SCContentFilter alloc] initWithDisplay:chosen
+                        excludingApplications:excluded exceptingWindows:@[]];
                     if (!self.filter) { [self unavailable]; return; }
                     self.refresh = NSProcessInfo.processInfo.systemUptime;
                     [self sample];
@@ -252,7 +260,7 @@ static BOOL different(NSData *a, NSData *b) {
         config.height = MAX(2,round(self.bounds.size.height*scale));
         config.showsCursor = NO;
         config.capturesAudio = NO;
-        if (!self.triedStream) [self beginStream:config];
+        if (!self.stream && now>=self.restartAt) [self beginStream:config];
         uint64_t requested = mach_absolute_time();
         [SCScreenshotManager captureImageWithFilter:self.filter configuration:config
             completionHandler:^(CGImageRef image, NSError *error) {

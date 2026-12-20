@@ -3,7 +3,7 @@
 @interface AirSettings : NSObject <NSWindowDelegate,NSTextFieldDelegate,NSURLSessionTaskDelegate>
 @property(strong) NSWindow *window;
 @property(strong) InstrumentSurface *body;
-@property(strong) NSPopUpButton *provider,*language,*trigger,*scope,*guardTime;
+@property(strong) NSPopUpButton *provider,*language,*trigger,*guardTime;
 @property(strong) NSTextField *model,*port,*status;
 @property(strong) NSSecureTextField *apiKey;
 @property(strong) InstrumentKey *consent,*images,*audio,*save,*only,*listen,*detach,*probe,*theme;
@@ -25,7 +25,6 @@ static void restoreOptions(NSArray<NSString *> *parts) {
     if (parts.count!=10 || parts[9].length!=7) return;
     NSString *flags=parts[9];
     panel.triggerMode=[flags characterAtIndex:0]-'0';
-    panel.screen.appOnly=[flags characterAtIndex:1]=='0';
     panel.shortGuard=[flags characterAtIndex:2]=='1';
     panel.compact=[flags characterAtIndex:3]=='1';
     panel.guide=[flags characterAtIndex:4]=='1';
@@ -88,7 +87,7 @@ static void refreshViews(NSView *view) {
     NSString *brain=self.model.stringValue;
     if (!brain.length || [self.service isEqual:@"qwen-live"]) brain=self.provider.titleOfSelectedItem;
     NSString *gate=self.unlinked ? @"已切断 · 闸门锁定" : !granted ? @"等待授权" :
-        self.scope.indexOfSelectedItem==0 ? @"仅聚焦应用" : @"显示器全屏";
+        @"显示器全屏";
     metal(NSMakeRect(20,68,848,94),12);
     screw(31,79); screw(857,79); screw(31,151); screw(857,151);
     pipeNode(42,159,@"01 / INPUT",self.language.indexOfSelectedItem ? @"English (US)" : @"普通话 · 本机",@"mic.fill",cyanInk());
@@ -127,12 +126,14 @@ static void refreshViews(NSView *view) {
     } else {
         labelAt(@"API Key",40,323,90,technical(13),muted());
         box(NSMakeRect(133,315,351,36),7,well(),edge());
-        NSString *detail = @[@"",@"",@"api.openai.com",@"api.openai.com",@"api.anthropic.com",
+        NSString *detail = [self.service isEqual:@"openai-live"] ? @"api.openai.com · WebRTC + Responses" :
+            @[@"",@"",@"api.openai.com",@"api.openai.com",@"api.anthropic.com",
             @"generativelanguage.googleapis.com",@"dashscope-intl.aliyuncs.com",@"openrouter.ai",
             @"AIRSTEP_API_BASE · 请核实自定义地址",@"generativelanguage.googleapis.com",
             @"generativelanguage.googleapis.com",@"cn-beijing.maas.aliyuncs.com",@"openspeech.bytedance.com"][self.provider.indexOfSelectedItem];
         labelAt(detail,40,359,450,technical(12),amber());
-        NSString *hint=[self.service hasPrefix:@"gemini"] ? @"Gemini 系列共用钥匙串密钥。静音期间也可能计费。" :
+        NSString *hint=[self.service isEqual:@"openai-live"] ? @"共用 OpenAI 密钥。Live 与 GPT-5.4 mini 分别计费。" :
+            [self.service hasPrefix:@"gemini"] ? @"Gemini 系列共用钥匙串密钥。静音期间也可能计费。" :
             [self.service isEqual:@"qwen-live"] ? @"按北京业务空间保存密钥。仅填写 ID，不含域名。" :
             [@[@"openai",@"realtime"] containsObject:self.service] ? @"OpenAI 与 Realtime 共用钥匙串密钥，调用可能计费。" :
             @"密钥保存在 Mac 钥匙串中，调用可能计费。";
@@ -150,15 +151,16 @@ static void refreshViews(NSView *view) {
     labelAt(live?@"原声含识别前最多 0.6 秒的音频。":@"设备端识别 · 不发送麦克风原声",538,396,316,[NSFont systemFontOfSize:12],live?amber():muted());
     metal(NSMakeRect(20,442,848,149),12);
     moduleTitle(40,457,@"MODULE C",@"数据流向与安全闸门");
-    NSString *status=self.unlinked ? @"请先选择模型服务" : self.ready ? (loop ? @"本机回环" : @"已允许外发 · 可能计费") : @"请确认共享范围";
+    NSString *status=self.unlinked ? @"请先选择模型服务" : self.ready ? (loop ? @"本机回环" : @"已允许外发 · 可能计费") : @"请确认数据传输";
     legend(status,NSMakeRect(540,457,306,20),uiFont(12),self.ready&&loop?lime():amber(),NSTextAlignmentRight);
     for (int i=0;i<3;i++) {
         CGFloat x=38+i*275;
         box(NSMakeRect(x,488,262,88),8,well(),edge());
         glyph(@[@"text.bubble",@"rectangle.on.rectangle",@"shield.lefthalf.filled"][i],NSMakeRect(x+14,503,17,17),muted());
-        labelAt(@[@"语音转写",@"视觉画面",live ? @"麦克风原声":@"任务后清屏"][i],x+40,501,154,uiFont(14),ink());
+        labelAt(@[@"语音转写",@"全屏画面",live ? @"麦克风原声":@"任务后清屏"][i],x+40,501,154,uiFont(14),ink());
     }
     labelAt(self.trigger.indexOfSelectedItem==0?@"仅发送唤醒后的指令":self.trigger.indexOfSelectedItem==2?@"按住期间识别语音":@"监听中可直接发送语音转写",52,538,234,[NSFont systemFontOfSize:12],muted());
+    labelAt(@"当前显示器全屏 · 跟随空间切换",327,538,234,[NSFont systemFontOfSize:12],muted());
     if (!live) labelAt(@"完成后清除本机画面缓存",602,538,228,[NSFont systemFontOfSize:12],muted());
 }
 - (void)paintPage {
@@ -171,7 +173,7 @@ static void refreshViews(NSView *view) {
         details=@[@"仅给出下一步提示或标记可见按钮，不执行模型动作。",@"隐藏顶部 Airbar，保留跟随鼠标的小表情。",@"只有选中的访达文件可移到废纸篓，倒计时结束自动取消。",@"任务结束时清除当前截图，不影响模型服务自己的数据政策。"];
     } else if (self.page==2) {
         names=@[@"麦克风",@"语音识别",@"屏幕录制",@"辅助功能",@"输入监控"];
-        details=@[@"接收语音指令。设置期间暂停监听。",@"在本机将语音转换为文字。",@"缺少画面时只会转写，不会发送命令或操作桌面。",@"定位按钮、检查焦点并执行受限输入。",@"检测键鼠接管与紧急停止。执行键鼠操作前必须可用。"];
+        details=@[@"接收语音指令。设置期间暂停监听。",@"在本机将语音转换为文字。",@"缺少画面时只会转写，不会发送命令或操作桌面。",@"定位按钮、检查焦点并执行受限输入。",@"检测键盘输入与紧急停止。鼠标活动不会取消任务。"];
         values=@[@([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]==AVAuthorizationStatusAuthorized),
                  @(SFSpeechRecognizer.authorizationStatus==SFSpeechRecognizerAuthorizationStatusAuthorized),
                  @(CGPreflightScreenCaptureAccess()),@(AXIsProcessTrusted()),@(CGPreflightListenEventAccess())];
@@ -266,12 +268,12 @@ static void refreshViews(NSView *view) {
     self.routes.firstObject.tag=0;
     self.routes.lastObject.tag=1;
     self.ids=@[@"local",@"codex",@"realtime",@"openai",@"anthropic",@"gemini",@"qwen",@"openrouter",@"custom",
-        @"gemini-live",@"gemini-duplex",@"qwen-live",@"doubao-live",@"minicpm-live",@"minicpm-video"];
+        @"gemini-live",@"gemini-duplex",@"qwen-live",@"doubao-live",@"minicpm-live",@"minicpm-video",@"openai-live"];
     self.provider=[self menu:@[@"本机视觉服务",@"Codex CLI",@"OpenAI Realtime · 实时音画",
         @"OpenAI",@"Anthropic",@"Google Gemini",@"通义千问 · 国际",@"OpenRouter",@"自定义兼容服务",
         @"Google Gemini Live · 实时音画",@"Google Gemini Live Duplex · 实时音画",
         @"千问 Qwen3.8 Omni Flash Realtime · 北京",@"豆包 Seed Realtime · 实时音画",
-        @"MiniCPM-o 4.5 · 本机多模态会话",@"MiniCPM-o 4.5 · 本机视频流"] at:NSMakeRect(133,225,351,36) name:@"模型服务"];
+        @"MiniCPM-o 4.5 · 本机多模态会话",@"MiniCPM-o 4.5 · 本机视频流",@"OpenAI GPT-Live 1.2 · 实时音画"] at:NSMakeRect(133,225,351,36) name:@"模型服务"];
     self.provider.action=@selector(select:);
     self.model=[self field:@"模型名称" rect:NSMakeRect(143,279,331,21) secret:NO];
     self.port=[self field:@"本机端口" rect:NSMakeRect(246,324,90,21) secret:NO];
@@ -287,9 +289,8 @@ static void refreshViews(NSView *view) {
     self.presets=presets;
     self.language=[self menu:@[@"普通话 · 设备端识别",@"English (US) · On device"] at:NSMakeRect(620,225,228,36) name:@"听写语言"];
     self.trigger=[self menu:@[@"唤醒词",@"直接说话 · 无需唤醒",@"按住说话"] at:NSMakeRect(620,270,228,36) name:@"触发方式"];
-    self.scope=[self menu:@[@"仅聚焦应用",@"鼠标所在显示器全屏"] at:NSMakeRect(324,533,240,32) name:@"画面共享范围"];
     self.consent=[self toggle:@"允许传输语音转写" x:245 y:498];
-    self.images=[self toggle:@"允许传输视觉画面" x:520 y:498];
+    self.images=[self toggle:@"允许传输当前显示器全屏画面" x:520 y:498];
     self.audio=[self toggle:@"允许传输麦克风原声" x:795 y:498];
     self.discard=[self toggle:@"任务结束后清除本机截图" x:795 y:498];
     self.only=instrument(self.body,NSMakeRect(602,534,228,30),@"只发送决策图",SwitchFace,self,@selector(update:));
@@ -391,7 +392,7 @@ static void refreshViews(NSView *view) {
     for (InstrumentKey *k in self.presets) {
         k.hidden=!main || !local; k.selected=self.port.integerValue==k.tag;
     }
-    for (NSView *v in @[self.provider,self.model,self.language,self.trigger,self.consent,self.images,self.scope])
+    for (NSView *v in @[self.provider,self.model,self.language,self.trigger,self.consent,self.images])
         v.hidden=!main;
     self.port.hidden=!main || !(local || mini);
     self.probe.hidden=!main || !local;
@@ -408,7 +409,6 @@ static void refreshViews(NSView *view) {
         self.images.state=self.consent.state=self.unlinked?NSControlStateValueOff:NSControlStateValueOn;
     self.images.enabled=self.consent.enabled=!self.unlinked;
     self.audio.enabled=live;
-    self.scope.enabled=!self.unlinked && self.images.state;
     self.only.enabled=self.audio.state;
     self.detach.enabled=!self.busy && !self.disconnecting && (panel.remembered.length || [panel.mode hasPrefix:@"Computer Use"]);
     self.detach.title=self.detach.enabled?@"切断连接":@"未连接";
@@ -460,7 +460,7 @@ static void refreshViews(NSView *view) {
     self.apiKey.stringValue=@"";
     self.apiKey.placeholderString=@"留空复用钥匙串密钥，填写新值替换";
     self.port.stringValue=@""; self.port.placeholderString=@"端口";
-    NSDictionary *names=@{@"realtime":@"gpt-realtime-2.1",@"gemini-live":@"gemini-live-1",
+    NSDictionary *names=@{@"openai-live":@"gpt-live-1.2",@"realtime":@"gpt-realtime-2.1",@"gemini-live":@"gemini-live-1",
         @"gemini-duplex":@"gemini-live-duplex-1",@"doubao-live":@"Doubao-Seed-Realtime-1.0",
         @"minicpm-live":@"MiniCPM-o 4.5",@"minicpm-video":@"MiniCPM-o 4.5"};
     self.model.enabled=!names[self.service];
@@ -535,7 +535,6 @@ static void refreshViews(NSView *view) {
     }
     [self.language selectItemAtIndex:[panel.voice.language isEqual:@"en-US"]?1:0];
     [self.trigger selectItemAtIndex:panel.triggerMode];
-    [self.scope selectItemAtIndex:panel.screen.appOnly?0:1];
     [self.guardTime selectItemAtIndex:panel.shortGuard?1:0];
     self.guide.state=panel.guide;
     self.compact.state=panel.compact;
@@ -577,7 +576,7 @@ static void refreshViews(NSView *view) {
     BOOL cut=self.disconnecting;
     if (!cut && !self.service.length) { [self fail:@"请选择模型服务。"]; return; }
     if (!cut && !self.unlinked && (!self.images.state || !self.consent.state)) {
-        [self fail:@"请确认允许传输语音转写和视觉画面。"]; return;
+        [self fail:@"请确认允许传输语音转写和当前显示器全屏画面。"]; return;
     }
     if (!cut && self.live && !self.audio.state) {
         [self fail:@"实时服务需要另行允许原始语音和画面。"]; return;
@@ -594,7 +593,7 @@ static void refreshViews(NSView *view) {
     }
     self.pendingOnly=self.only.state==NSControlStateValueOn;
     form=[form stringByAppendingFormat:@"|%ld%ld%ld%d%d%d%d",
-        (long)self.trigger.indexOfSelectedItem,(long)self.scope.indexOfSelectedItem,
+        (long)self.trigger.indexOfSelectedItem,(long)1,
         (long)self.guardTime.indexOfSelectedItem,(int)self.compact.state,(int)self.guide.state,
         (int)self.discard.state,(int)self.pendingOnly];
     self.pendingLanguage=self.language.indexOfSelectedItem==1?@"en-US":@"zh-CN";
@@ -634,7 +633,6 @@ static void refreshViews(NSView *view) {
         [NSUserDefaults.standardUserDefaults setObject:panel.voice.language forKey:@"spokenLanguage"];
 #endif
     }
-    panel.screen.appOnly=self.scope.indexOfSelectedItem==0;
     panel.triggerMode=self.trigger.indexOfSelectedItem;
     panel.shortGuard=self.guardTime.indexOfSelectedItem==1;
     panel.compact=self.compact.state; panel.guide=self.guide.state;

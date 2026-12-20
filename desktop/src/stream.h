@@ -57,7 +57,7 @@ static void acceptPCM(NSData *data) {
     }
 }
 static BOOL liveMode(NSString *mode) {
-    return [mode containsString:@"Realtime"] || [mode containsString:@"Gemini Live"];
+    return [mode containsString:@"Realtime"] || [mode containsString:@"Gemini Live"] || [mode containsString:@"GPT-Live"];
 }
 static void beginMedia(BOOL final) {
     if (!liveMode(panel.mode)) return;
@@ -78,11 +78,13 @@ static void beginMedia(BOOL final) {
 @end
 static void videoTick(void) {
     if (!streaming) return;
-#if !defined(AIR_E2E_TEST) && !defined(AIR_VIEW_TEST)
-    // After navigation, withhold all pictures until the new filter delivers.
-    if ((!streamingAudio || earlySent) && panel.screen.active && panel.screen.appOnly &&
-        (!panel.screen.frame || ![panel.screen scopeCurrent]) && !IsSecureEventInputEnabled()) return;
-#endif
+    if (panel.screen.active && !IsSecureEventInputEnabled() && panel.screen.display==mediaDisplay &&
+        (!panel.screen.frame || uptime()-panel.screen.time>1.5)) {
+        // A filter switch or a stalled stream is not a stop request.
+        // Withhold old pixels until a new capture in this scope arrives.
+        if (!panel.screen.busy) [panel.screen sample];
+        return;
+    }
     if (!safeMedia()) { AIR_STAGE("media-stopped"); [panel stopTask:nil]; return; }
     if (decisionPicturesOnly) return;
     NSData *signature = panel.screen.last;
@@ -97,7 +99,7 @@ static void videoTick(void) {
     if (stamp && stamp<=latestAuthority) return;
     encoding = YES;
     id snapshot = panel.screen.frame;
-    NSUInteger generation = mediaGeneration;
+    NSUInteger generation = mediaGeneration, scope=panel.screen.generation, scene=panel.screen.scene;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
         @autoreleasepool {
             NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:(__bridge CGImageRef)snapshot];
@@ -110,7 +112,10 @@ static void videoTick(void) {
                 double delay = uptime()-started;
                 encodeCost = .7*encodeCost+.3*delay;
                 streamMetric("background_encode_ms",1000*delay);
-                if (delay<.45 && (!stamp || stamp>latestAuthority) && line && safeMedia() && panel.screen.last && !different(signature,panel.screen.last)) {
+                // New pixels during JPEG encoding are expected on a live screen.
+                // Discard frames across filter changes or superseding decisions only.
+                if (scope==panel.screen.generation && scene==panel.screen.scene && delay<.45 && (!stamp || stamp>latestAuthority) &&
+                    line && safeMedia() && panel.screen.last && (!lastVideo || different(lastVideo,panel.screen.last))) {
                     videoStamp = stamp;
                     lastVideo = signature;
                     panel.send(Media,line.UTF8String);

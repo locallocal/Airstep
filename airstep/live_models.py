@@ -11,6 +11,7 @@ from .gemini_live import GeminiLive
 from .live_common import TaskLive, TaskStream, proposal, decision_text
 from .live_duplex import GeminiDuplex, Doubao
 from .realtime import Realtime
+from .gpt_live import GPTLive
 
 JSON_POLICY = SYSTEM + """
 Include a fifth string field "request", copied exactly from the current request.
@@ -317,8 +318,10 @@ class MiniVideo(MiniLive):
 
 
 def live_model(kind, name, port, credential, preflight):
-    models = {m.kind:m for m in (Realtime,GeminiLive,GeminiDuplex,QwenLive,Doubao,MiniLive,MiniVideo)}
+    models = {m.kind:m for m in (Realtime,GPTLive,GeminiLive,GeminiDuplex,QwenLive,Doubao,MiniLive,MiniVideo)}
     model = models[kind]
+    if model is GPTLive and name not in ("",GPTLive.model_id):
+        raise ValueError("请选择 GPT-Live-1.2 实时音画服务。")
     if model is QwenLive:
         if not isinstance(name,str) or not re.fullmatch("[a-z0-9][a-z0-9-]{0,61}[a-z0-9]",name):
             raise ValueError("请填写北京地域的业务空间 ID，不含域名。")

@@ -20,7 +20,7 @@ fn main() {
     };
     let mut archive = Command::new("ar");
     archive.arg("rcs").arg(out.join("libpanel.a"));
-    for module in ["panel", "vision", "realtime", "keychain"] {
+    for module in ["panel", "vision", "realtime", "live_peer", "keychain"] {
         let object = out.join(format!("{module}.o"));
         let source = format!("src/{module}.m");
         println!("cargo:rerun-if-changed={source}");
@@ -46,14 +46,16 @@ fn main() {
     println!("cargo:rerun-if-changed=src/voice.h");
     println!("cargo:rerun-if-changed=src/open.h");
     println!("cargo:rerun-if-changed=src/drive.h");
+    println!("cargo:rerun-if-changed=src/input.h");
     println!("cargo:rerun-if-changed=src/trash.h");
     println!("cargo:rerun-if-changed=src/computer.h");
     println!("cargo:rerun-if-changed=src/target.h");
     println!("cargo:rerun-if-changed=src/screen.h");
+    println!("cargo:rerun-if-changed=src/spaces.h");
     println!("cargo:rerun-if-changed=src/frames.h");
     println!("cargo:rerun-if-changed=src/companion.h");
     println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
-    for framework in ["VideoToolbox", "CoreMedia", "CoreVideo", "QuartzCore", "Carbon", "ApplicationServices", "AVFoundation", "AVFAudio", "Speech", "Vision", "Security"] {
+    for framework in ["WebKit", "VideoToolbox", "CoreMedia", "CoreVideo", "QuartzCore", "Carbon", "ApplicationServices", "AVFoundation", "AVFAudio", "Speech", "Vision", "Security"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
     println!("cargo:rustc-link-lib=framework=ImageIO");

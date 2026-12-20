@@ -36,7 +36,8 @@ static void drawBar(NSRect r) {
             463,19,82,technical(12),ink());
     NSString *status=panel.trash?@"REVIEW":working ? [NSString stringWithFormat:@"STEP %02lu",completedSteps.count+1]:
         streaming?@"STREAMING":!panel.voice.engine.isRunning && panel.voice.task?@"PROCESSING":@"LISTENING";
-    if (problem) status=panel.screen.problem?@"NO SCREEN":[problem hasPrefix:@"输入暂停"]?@"NO INPUT":@"LIVE ERROR";
+    if (problem) status=panel.screen.problem?@"NO SCREEN":
+        ([problem hasPrefix:@"Gemini Live"] || [problem hasPrefix:@"GPT-Live"])?@"LIVE ERROR":@"NO INPUT";
     labelAt(status,449,37,95,technical(11),panel.trash || problem?amber():lamp);
     legend(@"ESC×2",NSMakeRect(562,5,61,19),technical(10),signalRed(),NSTextAlignmentCenter);
 }
